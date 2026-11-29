@@ -1,0 +1,24 @@
+#!/bin/bash
+# Hand one task brief to Antigravity (agy) and run it to completion.
+# usage: agy-delegate <workdir> <task-brief-file> [effort]
+set -euo pipefail
+if [ $# -lt 2 ] || [ -z "${1:-}" ] || [ -z "${2:-}" ]; then
+  echo "usage: agy-delegate <workdir> <task-brief-file> [effort]" >&2
+  exit 2
+fi
+DIR="$1"
+BRIEF="$2"
+EFFORT="${3:-high}"
+[ -d "$DIR" ] || { echo "no such dir: $DIR" >&2; exit 2; }
+[ -f "$BRIEF" ] || { echo "no such brief: $BRIEF" >&2; exit 2; }
+command -v agy >/dev/null || { echo "agy not on PATH. Install Antigravity and make sure the 'agy' CLI is on your PATH, then sign in." >&2; exit 127; }
+LOGDIR="$HOME/.claude/agy-logs"; mkdir -p "$LOGDIR"
+LOG="$LOGDIR/$(date +%Y%m%d-%H%M%S)-$(basename "$BRIEF" .md).log"
+PROMPT="$(cat "$BRIEF")
+
+---
+When finished, end your reply with a section 'REPORT:' listing files changed, commands run to verify (with pass/fail), and anything left undone or uncertain. Do NOT commit unless the brief says to."
+echo "agy log: $LOG" >&2
+cd "$DIR"
+agy -p "$PROMPT" --effort "$EFFORT" --print-timeout 0 2>&1 | tee "$LOG"
+exit "${PIPESTATUS[0]}"

@@ -1,0 +1,19 @@
+{
+  "name": "agy-workflow",
+  "version": "1.0.0",
+  "description": "Switchable workflow: Claude Code thinks, plans and reviews; Antigravity (agy) writes the code.",
+  "author": {
+    "name": "Sidharth Sreekumar"
+  },
+  "license": "MIT",
+  "keywords": [
+    "antigravity",
+    "agy",
+    "workflow",
+    "planning",
+    "code-review",
+    "superpowers"
+  ],
+  "homepage": "https://github.com/sdd410/claude-agy-cowork",
+  "repository": "https://github.com/sdd410/claude-agy-cowork"
+}

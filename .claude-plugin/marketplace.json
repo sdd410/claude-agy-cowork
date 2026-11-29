@@ -1,0 +1,18 @@
+{
+  "name": "agy-cowork",
+  "owner": {
+    "name": "Sidharth Sreekumar"
+  },
+  "metadata": {
+    "description": "Claude plans & reviews, Antigravity implements",
+    "version": "1.0.0"
+  },
+  "plugins": [
+    {
+      "name": "agy-workflow",
+      "source": "./plugins/agy-workflow",
+      "description": "Switchable workflow: Claude Code thinks, plans and reviews; Antigravity (agy) writes the code.",
+      "version": "1.0.0"
+    }
+  ]
+}

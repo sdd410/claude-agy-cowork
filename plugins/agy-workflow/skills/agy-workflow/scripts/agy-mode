@@ -1,0 +1,9 @@
+#!/bin/bash
+# Toggle the "Claude plans & reviews, Antigravity implements" workflow.
+FLAG="$HOME/.claude/agy-workflow.on"
+case "${1:-status}" in
+  on)     mkdir -p "$HOME/.claude"; touch "$FLAG"; echo "agy-workflow: ON" ;;
+  off)    rm -f "$FLAG"; echo "agy-workflow: OFF" ;;
+  status) [ -f "$FLAG" ] && echo "agy-workflow: ON" || echo "agy-workflow: OFF" ;;
+  *)      echo "usage: agy-mode on|off|status" >&2; exit 2 ;;
+esac

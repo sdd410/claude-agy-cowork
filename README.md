@@ -1,0 +1,96 @@
+# claude-agy-cowork (`agy-workflow`)
+
+**Let Claude Code think, plan, and review — and let Antigravity (`agy`) write the code.** `agy-workflow` is a switchable Claude Code plugin that pairs Claude's planning and code-review skills with the `agy` CLI so you get structured design upfront, automated implementation per task, and strict verification before anything is marked done. Turn it ON when you want that split workflow, and turn it OFF anytime to use Claude Code normally.
+
+| Phase | Who | How |
+|---|---|---|
+| Think / clarify / design | **Claude** | `superpowers:brainstorming` |
+| Write the plan and split into tasks | **Claude** | `superpowers:writing-plans` + task list |
+| Implement each task | **Antigravity (`agy`)** | Self-contained brief run via `agy-delegate` |
+| Review each task | **Claude** | Reads `git diff`, runs tests, checks against the plan (`superpowers:requesting-code-review`) |
+| Fixes (if needed) | **Antigravity (`agy`)** | New brief with exact review findings (up to 3 rounds) |
+| Final verification | **Claude** | `superpowers:verification-before-completion` and `superpowers:finishing-a-development-branch` |
+
+---
+
+## Prerequisites
+
+1. **Claude Code** installed and working.
+2. **Antigravity (`agy` CLI)** installed, available on your `PATH`, and signed in. Verify in your terminal with:
+   ```bash
+   agy --version
+   ```
+3. **`superpowers` plugin** installed inside Claude Code (used for brainstorming, planning, code review, and verification):
+   ```text
+   /plugin marketplace add obra/superpowers-marketplace
+   /plugin install superpowers@superpowers-marketplace
+   ```
+
+---
+
+## Install
+
+### Option A: Inside Claude Code
+Run these two commands in a Claude Code session:
+```text
+/plugin marketplace add sdd410/claude-agy-cowork
+/plugin install agy-workflow@agy-cowork
+```
+
+### Option B: From your terminal
+```bash
+claude plugin marketplace add sdd410/claude-agy-cowork
+claude plugin install agy-workflow@agy-cowork
+```
+
+**Restart Claude Code** after installing so the plugin's skill and `SessionStart` hook load cleanly.
+
+---
+
+## Usage
+
+Toggle the workflow anytime inside Claude Code:
+- `/agy-workflow on` — turn ON the Claude-plans / Antigravity-builds workflow
+- `/agy-workflow status` — check whether it is currently ON or OFF
+- `/agy-workflow off` — turn it OFF and go back to normal Claude Code behaviour
+
+Once it is ON, just ask Claude to build something as usual. Instead of editing your source files directly, Claude writes a self-contained task brief (goal, exact files, tests to write first, out-of-scope rules) and hands it to `agy`, while full run logs are saved in `~/.claude/agy-logs/` so you can inspect every step.
+
+---
+
+## How it works
+
+- **Flag file (`~/.claude/agy-workflow.on`):** Switching ON creates this file; switching OFF removes it. Keeping the flag in `~/.claude/` means your ON/OFF state survives plugin updates.
+- **SessionStart hook (`hooks/session-start.sh`):** Whenever a Claude Code session starts, clears, or compacts while the flag file exists, the hook injects an `AGY-WORKFLOW IS ON` reminder telling Claude to follow the `agy-workflow` skill and never write implementation code directly.
+- **Delegate script (`scripts/agy-delegate`):** Runs `agy -p "<brief + report instruction>" --effort high --print-timeout 0` inside your project directory, streams output, saves a timestamped log to `~/.claude/agy-logs/`, and preserves `agy`'s exit code for Claude to inspect.
+
+---
+
+## Update & Uninstall
+
+Inside Claude Code:
+- **Update:** `/plugin marketplace update agy-cowork`
+- **Uninstall:** `/plugin uninstall agy-workflow@agy-cowork`
+
+To fully reset, also remove the toggle file (and optionally your logs):
+```bash
+rm -f ~/.claude/agy-workflow.on
+```
+
+---
+
+## Troubleshooting
+
+- **`agy` not on `PATH`:** Install Antigravity, make sure the `agy` CLI binary is in a directory on your shell's `PATH` (for example `/usr/local/bin` or `~/.local/bin`), sign in, and confirm `agy --version` works in your terminal.
+- **`superpowers` plugin missing:** Install it with `/plugin marketplace add obra/superpowers-marketplace` followed by `/plugin install superpowers@superpowers-marketplace`, or let Claude follow the same design/plan/review phases manually.
+- **Hook not firing after install or update:** Fully restart Claude Code, then run `/hooks` inside Claude Code to verify the `SessionStart` hook is registered.
+
+---
+
+## Decisions
+
+- **Dual marketplace + plugin repo layout:** `.claude-plugin/marketplace.json` at the repo root points to `./plugins/agy-workflow`, so users can add one GitHub repo and install `agy-workflow@agy-cowork` without a separate marketplace repo.
+- **Flag and logs stored under `~/.claude/`:** Placing `agy-workflow.on` and `agy-logs/` in `$HOME/.claude/` keeps user toggle state and execution logs intact across plugin cache updates.
+- **Skill-relative script paths (`${CLAUDE_SKILL_DIR}` and `${CLAUDE_PLUGIN_ROOT}`):** Replaced personal `~/.claude/bin/` and `~/.claude/hooks/` paths so the plugin works out-of-the-box from Claude Code's plugin cache.
+- **Explicit argument validation in `agy-delegate`:** Checks argument count before directory/file checks so missing arguments consistently exit with code `2` instead of bash's parameter-expansion exit code `1`.
+- **Clean `SessionStart` context injection:** When OFF, `session-start.sh` exits `0` with empty stdout so it adds zero context overhead to normal Claude Code sessions.
