@@ -12,6 +12,12 @@ EFFORT="${3:-high}"
 [ -d "$DIR" ] || { echo "no such dir: $DIR" >&2; exit 2; }
 [ -f "$BRIEF" ] || { echo "no such brief: $BRIEF" >&2; exit 2; }
 command -v agy >/dev/null || { echo "agy not on PATH. Install Antigravity and make sure the 'agy' CLI is on your PATH, then sign in." >&2; exit 127; }
+
+WATCH_INTERVAL="${AGY_WATCH_INTERVAL:-300}"
+STALL_KILL="${AGY_STALL_KILL:-0}"
+case "$WATCH_INTERVAL" in ''|*[!0-9]*) WATCH_INTERVAL=300 ;; esac
+case "$STALL_KILL" in ''|*[!0-9]*) STALL_KILL=0 ;; esac
+
 LOGDIR="$HOME/.claude/agy-logs"; mkdir -p "$LOGDIR"
 LOG="$LOGDIR/$(date +%Y%m%d-%H%M%S)-$(basename "$BRIEF" .md).log"
 PROMPT="$(cat "$BRIEF")
@@ -20,5 +26,402 @@ PROMPT="$(cat "$BRIEF")
 When finished, end your reply with a section 'REPORT:' listing files changed, commands run to verify (with pass/fail), and anything left undone or uncertain. Do NOT commit unless the brief says to."
 echo "agy log: $LOG" >&2
 cd "$DIR"
-agy -p "$PROMPT" --effort "$EFFORT" --print-timeout 0 2>&1 | tee "$LOG"
-exit "${PIPESTATUS[0]}"
+DIR="$(pwd)"
+
+if [ "$WATCH_INTERVAL" -eq 0 ]; then
+  agy -p "$PROMPT" --effort "$EFFORT" --print-timeout 0 2>&1 | tee "$LOG"
+  exit "${PIPESTATUS[0]}"
+fi
+
+TMPDIR_WATCH="$(mktemp -d)"
+STAMP="$TMPDIR_WATCH/stamp"
+STAMP_NEXT="$TMPDIR_WATCH/stamp.next"
+KILLED_FLAG="$TMPDIR_WATCH/killed"
+DESCENDANTS_FILE="$TMPDIR_WATCH/descendants"
+DESCENDANTS_TMP="$TMPDIR_WATCH/descendants.tmp"
+TEE_DONE="$TMPDIR_WATCH/tee.done"
+FIFO="$TMPDIR_WATCH/agy.fifo"
+WATCH_PID=""
+AGY_PID=""
+AGY_PGID=""
+TEE_PID=""
+
+HAS_SUBSEC_SLEEP=0
+if sleep 0.05 2>/dev/null; then
+  HAS_SUBSEC_SLEEP=1
+fi
+
+# Collect all descendant PIDs of $1 (excluding $1 and agy-delegate's own PIDs).
+# Optional $2 is a PGID to also inspect so fast-exiting roots still expose survivors.
+collect_descendants() {
+  local root="$1"
+  local pgid="${2:-}"
+  local queue="$root"
+  local seen=" $root $$ $TEE_PID $WATCH_PID "
+  local out=""
+  local pid kids k
+
+  if [ -n "$pgid" ]; then
+    kids="$(pgrep -g "$pgid" 2>/dev/null || true)"
+    for k in $kids; do
+      case "$k" in ''|*[!0-9]*) continue ;; esac
+      case "$seen" in
+        *" $k "*) ;;
+        *)
+          seen="${seen}${k} "
+          queue="${queue:+$queue }$k"
+          out="${out:+$out }$k"
+          ;;
+      esac
+    done
+  fi
+
+  while [ -n "$queue" ]; do
+    pid="${queue%% *}"
+    if [ "$queue" = "$pid" ]; then
+      queue=""
+    else
+      queue="${queue#* }"
+    fi
+    [ -n "$pid" ] || continue
+    kids="$(pgrep -P "$pid" 2>/dev/null || true)"
+    for k in $kids; do
+      case "$k" in ''|*[!0-9]*) continue ;; esac
+      case "$seen" in
+        *" $k "*) ;;
+        *)
+          seen="${seen}${k} "
+          queue="${queue:+$queue }$k"
+          out="${out:+$out }$k"
+          ;;
+      esac
+    done
+  done
+
+  if [ -n "$out" ]; then
+    printf '%s\n' "$out"
+  fi
+}
+
+# Filter and deduplicate PIDs to those currently alive, excluding agy-delegate's own PIDs.
+merge_live_pids() {
+  local seen=" $$ $AGY_PID $AGY_PGID $TEE_PID $WATCH_PID "
+  local out=""
+  local p
+
+  for p in "$@"; do
+    case "$p" in ''|*[!0-9]*) continue ;; esac
+    case "$seen" in
+      *" $p "*) continue ;;
+    esac
+    seen="${seen}${p} "
+    if kill -0 "$p" 2>/dev/null; then
+      out="${out:+$out }$p"
+    fi
+  done
+
+  if [ -n "$out" ]; then
+    printf '%s\n' "$out"
+  fi
+}
+
+# Format PIDs as "<pid command; ...>" truncated to 200 chars (falls back to PIDs if ps is unavailable).
+format_proc_list() {
+  local csv=""
+  local p out=""
+  for p in "$@"; do
+    case "$p" in ''|*[!0-9]*) continue ;; esac
+    csv="${csv:+$csv,}$p"
+  done
+  [ -n "$csv" ] || return 0
+
+  out="$(ps -o pid=,command= -p "$csv" 2>/dev/null | sed 's/^[[:space:]]*//' | tr '\n' ';' | sed 's/;*$//; s/;/; /g' || true)"
+  if [ -z "$out" ]; then
+    for p in "$@"; do
+      if kill -0 "$p" 2>/dev/null; then
+        out="${out:+$out; }$p"
+      fi
+    done
+  fi
+  if [ "${#out}" -gt 200 ]; then
+    out="${out:0:200}"
+  fi
+  if [ -n "$out" ]; then
+    printf '%s\n' "$out"
+  fi
+}
+
+# Send TERM to live PIDs, wait up to $1 seconds, then KILL any survivors.
+stop_pids() {
+  local grace="$1"
+  shift
+  local pids=""
+  local p i alive
+
+  for p in "$@"; do
+    case "$p" in ''|*[!0-9]*) continue ;; esac
+    if kill -0 "$p" 2>/dev/null; then
+      pids="${pids:+$pids }$p"
+    fi
+  done
+  [ -n "$pids" ] || return 0
+
+  for p in $pids; do
+    kill -TERM "$p" 2>/dev/null || true
+  done
+
+  if [ "$HAS_SUBSEC_SLEEP" -eq 1 ]; then
+    sleep 0.1 2>/dev/null || true
+  fi
+
+  i=0
+  while [ "$i" -lt "$grace" ]; do
+    alive=0
+    for p in $pids; do
+      if kill -0 "$p" 2>/dev/null; then
+        alive=1
+        break
+      fi
+    done
+    [ "$alive" -eq 0 ] && return 0
+    sleep 1
+    i=$((i + 1))
+  done
+
+  for p in $pids; do
+    if kill -0 "$p" 2>/dev/null; then
+      kill -KILL "$p" 2>/dev/null || true
+    fi
+  done
+}
+
+# Wait up to 3s for tee to flush and exit on EOF, then TERM if still open.
+drain_tee() {
+  [ -n "$TEE_PID" ] || return 0
+  local i=0
+  if [ "$HAS_SUBSEC_SLEEP" -eq 1 ]; then
+    while [ ! -f "$TEE_DONE" ] && [ "$i" -lt 30 ]; do
+      kill -0 "$TEE_PID" 2>/dev/null || break
+      sleep 0.1 2>/dev/null || true
+      i=$((i + 1))
+    done
+  else
+    while [ ! -f "$TEE_DONE" ] && [ "$i" -lt 3 ]; do
+      kill -0 "$TEE_PID" 2>/dev/null || break
+      sleep 1
+      i=$((i + 1))
+    done
+  fi
+  if [ ! -f "$TEE_DONE" ] && kill -0 "$TEE_PID" 2>/dev/null; then
+    kill -TERM "$TEE_PID" 2>/dev/null || true
+  fi
+  wait "$TEE_PID" 2>/dev/null || true
+  TEE_PID=""
+}
+
+cleanup() {
+  local rc=$?
+  if [ -n "$WATCH_PID" ]; then
+    kill -TERM "$WATCH_PID" 2>/dev/null || true
+    wait "$WATCH_PID" 2>/dev/null || true
+    WATCH_PID=""
+  fi
+  if [ -n "$AGY_PID" ]; then
+    local saved_desc=""
+    [ -f "$DESCENDANTS_FILE" ] && saved_desc="$(cat "$DESCENDANTS_FILE" 2>/dev/null || true)"
+    local live_desc
+    live_desc="$(merge_live_pids $saved_desc $(collect_descendants "$AGY_PID" "$AGY_PGID"))"
+    local p agy_stat="" j=0 alive=0
+    for p in $live_desc "$AGY_PID"; do
+      kill -TERM "$p" 2>/dev/null || true
+    done
+    if [ "$HAS_SUBSEC_SLEEP" -eq 1 ]; then
+      sleep 0.1 2>/dev/null || true
+    fi
+    while [ "$j" -lt 5 ]; do
+      alive=0
+      for p in $live_desc; do
+        if kill -0 "$p" 2>/dev/null; then
+          alive=1
+          break
+        fi
+      done
+      if [ "$alive" -eq 0 ] && kill -0 "$AGY_PID" 2>/dev/null; then
+        agy_stat="$(ps -o stat= -p "$AGY_PID" 2>/dev/null | tr -d '[:space:]' || true)"
+        case "$agy_stat" in
+          Z*) ;;
+          *) alive=1 ;;
+        esac
+      fi
+      [ "$alive" -eq 0 ] && break
+      sleep 1
+      j=$((j + 1))
+    done
+    for p in $live_desc "$AGY_PID"; do
+      if kill -0 "$p" 2>/dev/null; then
+        kill -KILL "$p" 2>/dev/null || true
+      fi
+    done
+    wait "$AGY_PID" 2>/dev/null || true
+    AGY_PID=""
+  fi
+  if [ -n "$TEE_PID" ]; then
+    kill -TERM "$TEE_PID" 2>/dev/null || true
+    wait "$TEE_PID" 2>/dev/null || true
+    TEE_PID=""
+  fi
+  rm -rf "$TMPDIR_WATCH"
+  return "$rc"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+: > "$LOG"
+touch "$STAMP"
+mkfifo "$FIFO"
+
+HAS_FIND_QUIT=0
+if find "$STAMP" -print -quit >/dev/null 2>&1; then
+  HAS_FIND_QUIT=1
+fi
+
+(
+  INNER_TEE=""
+  trap '[ -n "$INNER_TEE" ] && kill -TERM "$INNER_TEE" 2>/dev/null || true; wait "$INNER_TEE" 2>/dev/null || true; exit 0' TERM INT
+  tee -a "$LOG" < "$FIFO" &
+  INNER_TEE=$!
+  wait "$INNER_TEE" 2>/dev/null || true
+  : > "$TEE_DONE"
+) &
+TEE_PID=$!
+
+set -m 2>/dev/null || true
+agy -p "$PROMPT" --effort "$EFFORT" --print-timeout 0 </dev/null > "$FIFO" 2>&1 &
+AGY_PID=$!
+AGY_PGID="$AGY_PID"
+set +m 2>/dev/null || true
+
+(
+  SLEEP_PID=""
+  trap '[ -n "$SLEEP_PID" ] && kill -TERM "$SLEEP_PID" 2>/dev/null || true; exit 0' TERM INT
+  last_size="$(wc -c < "$LOG" 2>/dev/null | tr -d '[:space:]')"
+  [ -n "$last_size" ] || last_size=0
+  quiet_intervals=0
+  warned=0
+  tick=2
+  if [ "$WATCH_INTERVAL" -lt "$tick" ]; then
+    tick="$WATCH_INTERVAL"
+  fi
+  elapsed_since_check=0
+
+  while kill -0 "$AGY_PID" 2>/dev/null; do
+    cur_desc="$(collect_descendants "$AGY_PID" "$AGY_PGID")"
+    if kill -0 "$AGY_PID" 2>/dev/null; then
+      if [ -n "$cur_desc" ]; then
+        printf '%s\n' $cur_desc > "$DESCENDANTS_TMP"
+      else
+        : > "$DESCENDANTS_TMP"
+      fi
+      mv -f "$DESCENDANTS_TMP" "$DESCENDANTS_FILE"
+    fi
+
+    rem=$((WATCH_INTERVAL - elapsed_since_check))
+    sleep_step="$tick"
+    if [ "$rem" -gt 0 ] && [ "$rem" -lt "$sleep_step" ]; then
+      sleep_step="$rem"
+    fi
+    sleep "$sleep_step" &
+    SLEEP_PID=$!
+    wait "$SLEEP_PID" 2>/dev/null || true
+    SLEEP_PID=""
+    kill -0 "$AGY_PID" 2>/dev/null || break
+
+    elapsed_since_check=$((elapsed_since_check + sleep_step))
+    if [ "$elapsed_since_check" -lt "$WATCH_INTERVAL" ]; then
+      continue
+    fi
+    elapsed_since_check=0
+
+    touch "$STAMP_NEXT"
+    if [ "$HAS_FIND_QUIT" -eq 1 ]; then
+      changed="$(find "$DIR" \( -name .git -o -name node_modules \) -prune -o -type f -newer "$STAMP" -print -quit 2>/dev/null || true)"
+    else
+      changed="$(find "$DIR" \( -name .git -o -name node_modules \) -prune -o -type f -newer "$STAMP" -print 2>/dev/null | head -n 1 || true)"
+    fi
+    mv -f "$STAMP_NEXT" "$STAMP"
+
+    cur_size="$(wc -c < "$LOG" 2>/dev/null | tr -d '[:space:]')"
+    [ -n "$cur_size" ] || cur_size=0
+
+    if [ "$cur_size" -gt "$last_size" ] || [ -n "$changed" ]; then
+      last_size="$cur_size"
+      quiet_intervals=0
+      warned=0
+    else
+      quiet_intervals=$((quiet_intervals + 1))
+      if [ "$warned" -eq 0 ]; then
+        saved_desc=""
+        [ -f "$DESCENDANTS_FILE" ] && saved_desc="$(cat "$DESCENDANTS_FILE" 2>/dev/null || true)"
+        live_desc="$(merge_live_pids $saved_desc $(collect_descendants "$AGY_PID" "$AGY_PGID"))"
+        child_list=""
+        if [ -n "$live_desc" ]; then
+          child_list="$(format_proc_list $live_desc)"
+        fi
+        [ -n "$child_list" ] || child_list="none"
+        stall_msg="agy-delegate: STALL? no output or file changes for ${WATCH_INTERVAL}s (agy pid ${AGY_PID} still running). Child processes: ${child_list}"
+        printf '%s\n' "$stall_msg" >&2
+        printf '%s\n' "$stall_msg" >> "$LOG"
+        warned=1
+        last_size="$(wc -c < "$LOG" 2>/dev/null | tr -d '[:space:]')"
+        [ -n "$last_size" ] || last_size=0
+      fi
+      if [ "$STALL_KILL" -gt 0 ] && [ "$quiet_intervals" -ge "$STALL_KILL" ]; then
+        : > "$KILLED_FLAG"
+        saved_desc=""
+        [ -f "$DESCENDANTS_FILE" ] && saved_desc="$(cat "$DESCENDANTS_FILE" 2>/dev/null || true)"
+        live_desc="$(merge_live_pids $saved_desc $(collect_descendants "$AGY_PID" "$AGY_PGID"))"
+        stop_pids 5 $live_desc "$AGY_PID"
+        total_quiet=$((STALL_KILL * WATCH_INTERVAL))
+        kill_msg="agy-delegate: killed agy after ${total_quiet}s with no activity"
+        printf '%s\n' "$kill_msg" >&2
+        printf '%s\n' "$kill_msg" >> "$LOG"
+        exit 0
+      fi
+    fi
+  done
+) &
+WATCH_PID=$!
+
+agy_rc=0
+wait "$AGY_PID" || agy_rc=$?
+AGY_PID_SAVED="$AGY_PID"
+AGY_PID=""
+
+if [ -f "$KILLED_FLAG" ]; then
+  wait "$WATCH_PID" 2>/dev/null || true
+  WATCH_PID=""
+  drain_tee
+  exit 124
+else
+  kill -TERM "$WATCH_PID" 2>/dev/null || true
+  wait "$WATCH_PID" 2>/dev/null || true
+  WATCH_PID=""
+
+  saved_desc=""
+  [ -f "$DESCENDANTS_FILE" ] && saved_desc="$(cat "$DESCENDANTS_FILE" 2>/dev/null || true)"
+  leftover_pids="$(merge_live_pids $saved_desc $(collect_descendants "$AGY_PID_SAVED" "$AGY_PGID"))"
+  if [ -n "$leftover_pids" ]; then
+    leftover_list="$(format_proc_list $leftover_pids)"
+    if [ -z "$leftover_list" ]; then
+      leftover_list="$(printf '%s' "$leftover_pids" | tr '\n' ' ' | sed 's/ /; /g')"
+    fi
+    leftover_msg="agy-delegate: agy left processes running, stopping them: ${leftover_list}"
+    printf '%s\n' "$leftover_msg" >&2
+    printf '%s\n' "$leftover_msg" >> "$LOG"
+    stop_pids 3 $leftover_pids
+  fi
+
+  drain_tee
+  exit "$agy_rc"
+fi

@@ -47,6 +47,9 @@ briefs only. Use `"${CLAUDE_SKILL_DIR}/scripts/agy-delegate"` in place of
    - the exact files to create or change, and conventions to follow
    - the tests to write first (TDD) and the commands that must pass
    - what is out of scope: no unrelated refactors and no commits unless asked
+   - a `HARD RULES` block in every brief: never run dev/preview servers or watchers, never wait on
+     a background command, every command must finish by itself; Claude runs long builds/renders
+     itself after review
 2. Run it from the project root:
    `"${CLAUDE_SKILL_DIR}/scripts/agy-delegate" "$PWD" <brief.md> [effort]` (effort defaults to `high`).
    For long tasks use `run_in_background: true` and wait for the notification. Do not poll.
@@ -58,6 +61,21 @@ briefs only. Use `"${CLAUDE_SKILL_DIR}/scripts/agy-delegate"` in place of
 5. Mark the task done only after your own verification passes, then move on to the next task.
 
 Independent tasks may run as parallel `agy` delegations only if they touch disjoint files.
+
+## When agy stalls
+
+`agy-delegate` runs a watchdog that prints `agy-delegate: STALL?` lines when neither the log nor
+files in the workdir change for an interval (every 5 min by default; tune with `AGY_WATCH_INTERVAL`,
+or auto-kill after N quiet intervals with `AGY_STALL_KILL`). If `agy` exits or is auto-killed with
+child processes still running, `agy-delegate` stops them and names them in the log. When you see a `STALL?` line (or a
+background `agy-delegate` run has been silent for a long time):
+
+1. Read the tail of the log in `~/.claude/agy-logs/` and inspect the listed child processes (for
+   example a dev server, preview server, or watcher).
+2. Stop the run if it is stuck, check what changes are already on disk, and re-brief `agy` with the
+   cause and reminder not to start long-lived processes.
+3. Also note: `agy` sometimes exits without printing the `REPORT:` section — always verify the
+   actual files and tests on disk.
 
 ## When agy is unavailable
 

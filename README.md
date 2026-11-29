@@ -62,7 +62,7 @@ Once it is ON, just ask Claude to build something as usual. Instead of editing y
 
 - **Flag file (`~/.claude/agy-workflow.on`):** Switching ON creates this file; switching OFF removes it. Keeping the flag in `~/.claude/` means your ON/OFF state survives plugin updates.
 - **SessionStart hook (`hooks/session-start.sh`):** Whenever a Claude Code session starts, clears, or compacts while the flag file exists, the hook injects an `AGY-WORKFLOW IS ON` reminder telling Claude to follow the `agy-workflow` skill and never write implementation code directly.
-- **Delegate script (`scripts/agy-delegate`):** Runs `agy -p "<brief + report instruction>" --effort high --print-timeout 0` inside your project directory, streams output, saves a timestamped log to `~/.claude/agy-logs/`, and preserves `agy`'s exit code for Claude to inspect.
+- **Delegate script (`scripts/agy-delegate`):** Runs `agy -p "<brief + report instruction>" --effort high --print-timeout 0` inside your project directory, streams output, saves a timestamped log to `~/.claude/agy-logs/`, and preserves `agy`'s exit code for Claude to inspect. While `agy` runs, a watchdog checks every `AGY_WATCH_INTERVAL` seconds (default `300`, or `0` to disable) for activity (log growth or any non-`.git`/non-`node_modules` regular file modified in the workdir); on a quiet interval it prints `agy-delegate: STALL? ...` (with descendant processes) once to stderr and the log, and if `AGY_STALL_KILL` (default `0`, never kill) is set to a positive integer `K`, it kills `agy` after `K` consecutive quiet intervals and exits with code `124`. If `agy` exits (or is auto-killed) with child processes still running, `agy-delegate` stops them and names them in the log.
 
 ---
 
@@ -84,6 +84,7 @@ rm -f ~/.claude/agy-workflow.on
 - **`agy` not on `PATH`:** Install Antigravity, make sure the `agy` CLI binary is in a directory on your shell's `PATH` (for example `/usr/local/bin` or `~/.local/bin`), sign in, and confirm `agy --version` works in your terminal.
 - **`superpowers` plugin missing:** Install it with `/plugin marketplace add obra/superpowers-marketplace` followed by `/plugin install superpowers@superpowers-marketplace`, or let Claude follow the same design/plan/review phases manually.
 - **Hook not firing after install or update:** Fully restart Claude Code, then run `/hooks` inside Claude Code to verify the `SessionStart` hook is registered.
+- **`agy` seems stuck:** Look for `agy-delegate: STALL?` lines in the log under `~/.claude/agy-logs/` (and the listed child processes). The most common cause is a dev/preview server or file watcher started by `agy` that never exits; stop the run, check what is already on disk, and re-brief `agy` not to start long-lived processes.
 
 ---
 

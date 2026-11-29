@@ -4,6 +4,7 @@ set -uo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PASS_COUNT=0
 FAIL_COUNT=0
+SKIP_COUNT=0
 TMPDIRS=()
 
 cleanup() {
@@ -30,6 +31,11 @@ pass() {
 fail() {
   echo "FAIL: $1" >&2
   FAIL_COUNT=$((FAIL_COUNT + 1))
+}
+
+skip() {
+  echo "SKIP: $1"
+  SKIP_COUNT=$((SKIP_COUNT + 1))
 }
 
 echo "=== 1. JSON validation ==="
@@ -205,6 +211,193 @@ assert "--effort\nhigh\n" in text, text
   else
     fail "agy-delegate creates log file in \$HOME/.claude/agy-logs/ (found: $log_count)"
   fi
+
+  # 4a. Watchdog: stall warning on silent run, printed once per quiet stretch
+  HOME_STALL="$(new_tmp)"
+  WORKDIR_STALL="$(new_tmp)"
+  STUB_STALL="$(new_tmp)"
+  BRIEF_STALL="$WORKDIR_STALL/task-stall.md"
+  ERR_STALL="$(new_tmp)/stall.err"
+  printf 'Silent task.\n' > "$BRIEF_STALL"
+  cat > "$STUB_STALL/agy" <<'STUB'
+#!/usr/bin/env bash
+sleep 4
+exit 0
+STUB
+  chmod +x "$STUB_STALL/agy"
+
+  HOME="$HOME_STALL" PATH="$STUB_STALL:/usr/bin:/bin" AGY_WATCH_INTERVAL=1 \
+    "$AGY_DELEGATE" "$WORKDIR_STALL" "$BRIEF_STALL" >/dev/null 2>"$ERR_STALL"
+  rc=$?
+  stall_log="$(find "$HOME_STALL/.claude/agy-logs" -maxdepth 1 -type f -name '*.log' 2>/dev/null | head -n 1 || true)"
+  stall_err_count="$(grep -c "agy-delegate: STALL?" "$ERR_STALL" 2>/dev/null || true)"
+  if [ "$rc" -eq 0 ] && [ "$stall_err_count" -eq 1 ] && [ -n "$stall_log" ] && grep -q "agy-delegate: STALL?" "$stall_log"; then
+    pass "agy-delegate watchdog prints STALL? once to stderr and log, preserves exit 0"
+  else
+    fail "agy-delegate watchdog stall warning (rc=$rc, err_count=$stall_err_count, err=$(cat "$ERR_STALL"), log=$stall_log)"
+  fi
+
+  # 4b. Watchdog: file activity resets stall timer
+  HOME_ACT="$(new_tmp)"
+  WORKDIR_ACT="$(new_tmp)"
+  STUB_ACT="$(new_tmp)"
+  BRIEF_ACT="$WORKDIR_ACT/task-activity.md"
+  ERR_ACT="$(new_tmp)/act.err"
+  printf 'Active task.\n' > "$BRIEF_ACT"
+  cat > "$STUB_ACT/agy" <<'STUB'
+#!/usr/bin/env bash
+i=0
+while [ "$i" -lt 6 ]; do
+  touch "heartbeat.txt"
+  sleep 0.5
+  i=$((i + 1))
+done
+exit 0
+STUB
+  chmod +x "$STUB_ACT/agy"
+
+  HOME="$HOME_ACT" PATH="$STUB_ACT:/usr/bin:/bin" AGY_WATCH_INTERVAL=1 \
+    "$AGY_DELEGATE" "$WORKDIR_ACT" "$BRIEF_ACT" >/dev/null 2>"$ERR_ACT"
+  rc=$?
+  act_log="$(find "$HOME_ACT/.claude/agy-logs" -maxdepth 1 -type f -name '*.log' 2>/dev/null | head -n 1 || true)"
+  if [ "$rc" -eq 0 ] && ! grep -q "STALL?" "$ERR_ACT" && [ -n "$act_log" ] && ! grep -q "STALL?" "$act_log"; then
+    pass "agy-delegate watchdog resets on file activity (no STALL?)"
+  else
+    fail "agy-delegate watchdog activity reset (rc=$rc, err=$(cat "$ERR_ACT"))"
+  fi
+
+  # 4c. Watchdog: auto-kill after K consecutive quiet intervals
+  HOME_KILL="$(new_tmp)"
+  WORKDIR_KILL="$(new_tmp)"
+  STUB_KILL="$(new_tmp)"
+  CAPTURE_KILL="$(new_tmp)"
+  BRIEF_KILL="$WORKDIR_KILL/task-kill.md"
+  printf 'Hung task.\n' > "$BRIEF_KILL"
+  cat > "$STUB_KILL/agy" <<STUB
+#!/usr/bin/env bash
+printf '%s\n' "\$\$" > "$CAPTURE_KILL/pid.txt"
+exec sleep 60
+STUB
+  chmod +x "$STUB_KILL/agy"
+
+  t_start="$(date +%s)"
+  out_kill="$(HOME="$HOME_KILL" PATH="$STUB_KILL:/usr/bin:/bin" AGY_WATCH_INTERVAL=1 AGY_STALL_KILL=2 \
+    "$AGY_DELEGATE" "$WORKDIR_KILL" "$BRIEF_KILL" 2>&1)"
+  rc=$?
+  t_end="$(date +%s)"
+  elapsed=$((t_end - t_start))
+  stub_pid=""
+  [ -f "$CAPTURE_KILL/pid.txt" ] && stub_pid="$(cat "$CAPTURE_KILL/pid.txt")"
+  if [ "$rc" -eq 124 ] && printf '%s' "$out_kill" | grep -q "killed agy" && [ "$elapsed" -lt 20 ] && [ -n "$stub_pid" ] && ! kill -0 "$stub_pid" 2>/dev/null; then
+    pass "agy-delegate watchdog auto-kills stalled agy with exit 124 in ${elapsed}s"
+  else
+    fail "agy-delegate watchdog auto-kill (rc=$rc, elapsed=${elapsed}s, stub_pid=$stub_pid, out=$out_kill)"
+  fi
+
+  # 4d. Watchdog: disabled when AGY_WATCH_INTERVAL=0
+  HOME_DIS="$(new_tmp)"
+  WORKDIR_DIS="$(new_tmp)"
+  STUB_DIS="$(new_tmp)"
+  BRIEF_DIS="$WORKDIR_DIS/task-disabled.md"
+  ERR_DIS="$(new_tmp)/dis.err"
+  printf 'Quiet but watchdog disabled.\n' > "$BRIEF_DIS"
+  cat > "$STUB_DIS/agy" <<'STUB'
+#!/usr/bin/env bash
+sleep 3
+exit 0
+STUB
+  chmod +x "$STUB_DIS/agy"
+
+  HOME="$HOME_DIS" PATH="$STUB_DIS:/usr/bin:/bin" AGY_WATCH_INTERVAL=0 \
+    "$AGY_DELEGATE" "$WORKDIR_DIS" "$BRIEF_DIS" >/dev/null 2>"$ERR_DIS"
+  rc=$?
+  dis_log="$(find "$HOME_DIS/.claude/agy-logs" -maxdepth 1 -type f -name '*.log' 2>/dev/null | head -n 1 || true)"
+  if [ "$rc" -eq 0 ] && ! grep -q "STALL?" "$ERR_DIS" && [ -n "$dis_log" ] && ! grep -q "STALL?" "$dis_log"; then
+    pass "agy-delegate watchdog disabled when AGY_WATCH_INTERVAL=0"
+  else
+    fail "agy-delegate watchdog disabled (rc=$rc, err=$(cat "$ERR_DIS"))"
+  fi
+
+  # Check whether pgrep -P $$ is permitted (may be denied inside sandboxes)
+  CAN_PGREP=0
+  sleep 2 &
+  _pgrep_probe=$!
+  if pgrep -P $$ >/dev/null 2>&1; then
+    CAN_PGREP=1
+  fi
+  kill "$_pgrep_probe" 2>/dev/null || true
+  wait "$_pgrep_probe" 2>/dev/null || true
+
+  # 4e. Watchdog: agy exits while leaving a child running (Bug A repro)
+  if [ "$CAN_PGREP" -eq 0 ]; then
+    skip "agy-delegate cleans up leftover child when agy exits (pgrep -P not permitted)"
+  else
+    HOME_ORPHAN="$(new_tmp)"
+    WORKDIR_ORPHAN="$(new_tmp)"
+    STUB_ORPHAN="$(new_tmp)"
+    BRIEF_ORPHAN="$WORKDIR_ORPHAN/task-orphan.md"
+    ERR_ORPHAN="$(new_tmp)/orphan.err"
+    printf 'Orphan child task.\n' > "$BRIEF_ORPHAN"
+    cat > "$STUB_ORPHAN/agy" <<'STUB'
+#!/usr/bin/env bash
+echo start
+sleep 25.123 &
+echo done
+exit 0
+STUB
+    chmod +x "$STUB_ORPHAN/agy"
+
+    t_start="$(date +%s)"
+    HOME="$HOME_ORPHAN" PATH="$STUB_ORPHAN:/usr/bin:/bin" AGY_WATCH_INTERVAL=2 \
+      "$AGY_DELEGATE" "$WORKDIR_ORPHAN" "$BRIEF_ORPHAN" >/dev/null 2>"$ERR_ORPHAN"
+    rc=$?
+    t_end="$(date +%s)"
+    elapsed=$((t_end - t_start))
+    sleep_alive=0
+    if pgrep -f 'sleep 25.123' >/dev/null 2>&1; then
+      sleep_alive=1
+      pkill -f 'sleep 25.123' 2>/dev/null || true
+    fi
+    if [ "$rc" -eq 0 ] && [ "$elapsed" -lt 8 ] && grep -q "agy left processes running" "$ERR_ORPHAN" && [ "$sleep_alive" -eq 0 ]; then
+      pass "agy-delegate stops leftover child when agy exits in ${elapsed}s"
+    else
+      fail "agy-delegate leftover child cleanup (rc=$rc, elapsed=${elapsed}s, sleep_alive=$sleep_alive, err=$(cat "$ERR_ORPHAN"))"
+    fi
+  fi
+
+  # 4f. Watchdog: auto-kill stops agy's descendants too (Bug B repro)
+  if [ "$CAN_PGREP" -eq 0 ]; then
+    skip "agy-delegate auto-kill stops agy descendants (pgrep -P not permitted)"
+  else
+    HOME_KILLCHILD="$(new_tmp)"
+    WORKDIR_KILLCHILD="$(new_tmp)"
+    STUB_KILLCHILD="$(new_tmp)"
+    BRIEF_KILLCHILD="$WORKDIR_KILLCHILD/task-killchild.md"
+    printf 'Hung child task.\n' > "$BRIEF_KILLCHILD"
+    cat > "$STUB_KILLCHILD/agy" <<'STUB'
+#!/usr/bin/env bash
+sleep 40.123 &
+wait
+STUB
+    chmod +x "$STUB_KILLCHILD/agy"
+
+    t_start="$(date +%s)"
+    out_killchild="$(HOME="$HOME_KILLCHILD" PATH="$STUB_KILLCHILD:/usr/bin:/bin" AGY_WATCH_INTERVAL=1 AGY_STALL_KILL=2 \
+      "$AGY_DELEGATE" "$WORKDIR_KILLCHILD" "$BRIEF_KILLCHILD" 2>&1)"
+    rc=$?
+    t_end="$(date +%s)"
+    elapsed=$((t_end - t_start))
+    sleep_alive=0
+    if pgrep -f 'sleep 40.123' >/dev/null 2>&1; then
+      sleep_alive=1
+      pkill -f 'sleep 40.123' 2>/dev/null || true
+    fi
+    if [ "$rc" -eq 124 ] && [ "$elapsed" -lt 10 ] && [ "$sleep_alive" -eq 0 ]; then
+      pass "agy-delegate auto-kill stops agy and descendants with exit 124 in ${elapsed}s"
+    else
+      fail "agy-delegate auto-kill descendants (rc=$rc, elapsed=${elapsed}s, sleep_alive=$sleep_alive, out=$out_killchild)"
+    fi
+  fi
 fi
 
 echo "=== 5. SKILL.md checks ==="
@@ -247,5 +440,9 @@ else
 fi
 
 echo ""
-echo "Summary: $PASS_COUNT passed, $FAIL_COUNT failed"
+if [ "$SKIP_COUNT" -gt 0 ]; then
+  echo "Summary: $PASS_COUNT passed, $FAIL_COUNT failed, $SKIP_COUNT skipped"
+else
+  echo "Summary: $PASS_COUNT passed, $FAIL_COUNT failed"
+fi
 [ "$FAIL_COUNT" -eq 0 ]
