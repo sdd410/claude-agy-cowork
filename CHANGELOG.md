@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-03
+
+### Fixed
+- `agy-delegate` now enters the workdir by its resolved (physical) path, so agy no longer has every file write auto-denied when the workdir path contains a symlink (for example `/tmp/...` on macOS).
+
 ## [1.2.0] - 2026-12-03
 
 ### Added
@@ -38,7 +43,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Single-repo marketplace layout (`.claude-plugin/marketplace.json` -> `plugins/agy-workflow/`).
 - Test suite (`tests/run.sh`).
 
-[Unreleased]: https://github.com/sdd410/claude-agy-cowork/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/sdd410/claude-agy-cowork/compare/v1.2.1...HEAD
+[1.2.1]: https://github.com/sdd410/claude-agy-cowork/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/sdd410/claude-agy-cowork/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/sdd410/claude-agy-cowork/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/sdd410/claude-agy-cowork/releases/tag/v1.0.0

@@ -5,14 +5,14 @@
   },
   "metadata": {
     "description": "Claude plans & reviews, Antigravity implements",
-    "version": "1.2.0"
+    "version": "1.2.1"
   },
   "plugins": [
     {
       "name": "agy-workflow",
       "source": "./plugins/agy-workflow",
       "description": "Switchable workflow: Claude Code thinks, plans and reviews; Antigravity (agy) writes the code.",
-      "version": "1.2.0"
+      "version": "1.2.1"
     }
   ]
 }
