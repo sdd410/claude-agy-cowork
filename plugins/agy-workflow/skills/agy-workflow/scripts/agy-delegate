@@ -230,6 +230,7 @@ cleanup() {
     local saved_desc=""
     [ -f "$DESCENDANTS_FILE" ] && saved_desc="$(cat "$DESCENDANTS_FILE" 2>/dev/null || true)"
     local live_desc
+    # shellcheck disable=SC2046  # intentional word-splitting of space-separated PID list
     live_desc="$(merge_live_pids $saved_desc $(collect_descendants "$AGY_PID" "$AGY_PGID"))"
     local p agy_stat="" j=0 alive=0
     for p in $live_desc "$AGY_PID"; do
@@ -363,6 +364,7 @@ set +m 2>/dev/null || true
       if [ "$warned" -eq 0 ]; then
         saved_desc=""
         [ -f "$DESCENDANTS_FILE" ] && saved_desc="$(cat "$DESCENDANTS_FILE" 2>/dev/null || true)"
+        # shellcheck disable=SC2046  # intentional word-splitting of space-separated PID list
         live_desc="$(merge_live_pids $saved_desc $(collect_descendants "$AGY_PID" "$AGY_PGID"))"
         child_list=""
         if [ -n "$live_desc" ]; then
@@ -380,6 +382,7 @@ set +m 2>/dev/null || true
         : > "$KILLED_FLAG"
         saved_desc=""
         [ -f "$DESCENDANTS_FILE" ] && saved_desc="$(cat "$DESCENDANTS_FILE" 2>/dev/null || true)"
+        # shellcheck disable=SC2046  # intentional word-splitting of space-separated PID list
         live_desc="$(merge_live_pids $saved_desc $(collect_descendants "$AGY_PID" "$AGY_PGID"))"
         stop_pids 5 $live_desc "$AGY_PID"
         total_quiet=$((STALL_KILL * WATCH_INTERVAL))
@@ -410,6 +413,7 @@ else
 
   saved_desc=""
   [ -f "$DESCENDANTS_FILE" ] && saved_desc="$(cat "$DESCENDANTS_FILE" 2>/dev/null || true)"
+  # shellcheck disable=SC2046  # intentional word-splitting of space-separated PID list
   leftover_pids="$(merge_live_pids $saved_desc $(collect_descendants "$AGY_PID_SAVED" "$AGY_PGID"))"
   if [ -n "$leftover_pids" ]; then
     leftover_list="$(format_proc_list $leftover_pids)"

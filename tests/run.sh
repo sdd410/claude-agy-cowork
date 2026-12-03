@@ -156,7 +156,7 @@ else
   printf 'Implement feature X\n' > "$BRIEF_1"
   out="$(HOME="$HOME_NO_AGY" PATH="/usr/bin:/bin" "$AGY_DELEGATE" "$WORKDIR_1" "$BRIEF_1" 2>&1)"
   rc=$?
-  if [ "$rc" -eq 127 ] && printf '%s' "$out" | grep -q "Install Antigravity"; then
+  if [ "$rc" -eq 127 ] && grep -q "Install Antigravity" <<< "$out"; then
     pass "agy-delegate missing agy exits 127 with Install Antigravity message"
   else
     fail "agy-delegate missing agy (rc=$rc, out=$out)"
@@ -288,7 +288,7 @@ STUB
   elapsed=$((t_end - t_start))
   stub_pid=""
   [ -f "$CAPTURE_KILL/pid.txt" ] && stub_pid="$(cat "$CAPTURE_KILL/pid.txt")"
-  if [ "$rc" -eq 124 ] && printf '%s' "$out_kill" | grep -q "killed agy" && [ "$elapsed" -lt 20 ] && [ -n "$stub_pid" ] && ! kill -0 "$stub_pid" 2>/dev/null; then
+  if [ "$rc" -eq 124 ] && grep -q "killed agy" <<< "$out_kill" && [ "$elapsed" -lt 20 ] && [ -n "$stub_pid" ] && ! kill -0 "$stub_pid" 2>/dev/null; then
     pass "agy-delegate watchdog auto-kills stalled agy with exit 124 in ${elapsed}s"
   else
     fail "agy-delegate watchdog auto-kill (rc=$rc, elapsed=${elapsed}s, stub_pid=$stub_pid, out=$out_kill)"
@@ -421,7 +421,8 @@ for script in \
   "$REPO_ROOT/plugins/agy-workflow/skills/agy-workflow/scripts/agy-mode" \
   "$REPO_ROOT/plugins/agy-workflow/skills/agy-workflow/scripts/agy-delegate" \
   "$REPO_ROOT/plugins/agy-workflow/hooks/session-start.sh" \
-  "$REPO_ROOT/tests/run.sh"
+  "$REPO_ROOT/tests/run.sh" \
+  "$REPO_ROOT/install.sh"
 do
   rel="${script#$REPO_ROOT/}"
   if [ -x "$script" ] && bash -n "$script"; then
@@ -432,11 +433,268 @@ do
 done
 
 echo "=== 7. No email addresses in repo ==="
-email_matches="$(grep -rnE --exclude-dir=.git '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}' "$REPO_ROOT" || true)"
+email_matches="$(grep -rnIE --exclude-dir=.git '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}' "$REPO_ROOT" || true)"
 if [ -z "$email_matches" ]; then
   pass "no email addresses found in repo"
 else
   fail "email address found in repo: $email_matches"
+fi
+
+echo "=== 8. install.sh tests ==="
+INSTALL_SH="$REPO_ROOT/install.sh"
+if [ ! -x "$INSTALL_SH" ]; then
+  fail "install.sh exists and is executable"
+else
+  make_claude_stub() {
+    local stub_dir="$1"
+    local state_dir="$2"
+    cat > "$stub_dir/claude" <<STUB
+#!/usr/bin/env bash
+set -uo pipefail
+STATE_DIR="$state_dir"
+printf '%s\n' "\$*" >> "\$STATE_DIR/calls.log"
+if [ -n "\${STUB_DRAIN_CMD:-}" ] && { [ "\$STUB_DRAIN_CMD" = "*" ] || [ "\$*" = "\$STUB_DRAIN_CMD" ]; }; then
+  cat >/dev/null
+fi
+if [ -n "\${STUB_FAIL_CMD:-}" ] && [ "\$*" = "\$STUB_FAIL_CMD" ]; then
+  exit 1
+fi
+case "\$*" in
+  "plugin marketplace list --json")
+    printf '['
+    first=1
+    if [ -f "\$STATE_DIR/marketplaces.txt" ]; then
+      while IFS= read -r m; do
+        [ -z "\$m" ] && continue
+        [ "\$first" -eq 0 ] && printf ','
+        printf '{"name": "%s"}' "\$m"
+        first=0
+      done < "\$STATE_DIR/marketplaces.txt"
+    fi
+    printf ']\n'
+    ;;
+  "plugin list --json")
+    printf '['
+    first=1
+    if [ -f "\$STATE_DIR/plugins.txt" ]; then
+      while IFS= read -r p; do
+        [ -z "\$p" ] && continue
+        [ "\$first" -eq 0 ] && printf ','
+        printf '{"id": "%s", "enabled": true}' "\$p"
+        first=0
+      done < "\$STATE_DIR/plugins.txt"
+    fi
+    printf ']\n'
+    ;;
+  "plugin marketplace add "*)
+    repo="\${4:-}"
+    case "\$repo" in
+      sdd410/claude-agy-cowork) echo "agy-cowork" >> "\$STATE_DIR/marketplaces.txt" ;;
+      obra/superpowers-marketplace) echo "superpowers-marketplace" >> "\$STATE_DIR/marketplaces.txt" ;;
+      *) echo "\${repo##*/}" >> "\$STATE_DIR/marketplaces.txt" ;;
+    esac
+    ;;
+  "plugin marketplace update "*)
+    ;;
+  "plugin update "*)
+    ;;
+  "plugin install "*)
+    echo "\${3:-}" >> "\$STATE_DIR/plugins.txt"
+    ;;
+  *)
+    echo "unexpected stub claude call: \$*" >&2
+    exit 1
+    ;;
+esac
+STUB
+    chmod +x "$stub_dir/claude"
+  }
+
+  out="$("$INSTALL_SH" --help 2>&1)"
+  rc=$?
+  if [ "$rc" -eq 0 ] && grep -q "Usage:" <<< "$out" && grep -q "bash -s --" <<< "$out"; then
+    pass "install.sh --help exits 0 and prints usage"
+  else
+    fail "install.sh --help (rc=$rc, out=$out)"
+  fi
+
+  out="$("$INSTALL_SH" --unknown-flag 2>&1)"
+  rc=$?
+  if [ "$rc" -eq 2 ] && grep -q "Usage:" <<< "$out"; then
+    pass "install.sh unknown option exits 2 with usage"
+  else
+    fail "install.sh unknown option (rc=$rc, out=$out)"
+  fi
+
+  if PATH="/usr/bin:/bin" command -v claude >/dev/null 2>&1; then
+    skip "install.sh missing claude (claude exists in /usr/bin:/bin)"
+  else
+    HOME_NOCLAUDE="$(new_tmp)"
+    out="$(HOME="$HOME_NOCLAUDE" PATH="/usr/bin:/bin" "$INSTALL_SH" 2>&1)"
+    rc=$?
+    if [ "$rc" -eq 1 ] && grep -q "Claude Code CLI not found" <<< "$out"; then
+      pass "install.sh without claude on PATH exits 1 with message"
+    else
+      fail "install.sh without claude (rc=$rc, out=$out)"
+    fi
+  fi
+
+  STUB_FRESH="$(new_tmp)"
+  STATE_FRESH="$(new_tmp)"
+  HOME_FRESH="$(new_tmp)"
+  make_claude_stub "$STUB_FRESH" "$STATE_FRESH"
+  out="$(HOME="$HOME_FRESH" PATH="$STUB_FRESH:/usr/bin:/bin" "$INSTALL_SH" 2>&1)"
+  rc=$?
+  if [ "$rc" -eq 0 ] \
+    && grep -qx "plugin marketplace add sdd410/claude-agy-cowork" "$STATE_FRESH/calls.log" \
+    && grep -qx "plugin install agy-workflow@agy-cowork" "$STATE_FRESH/calls.log" \
+    && grep -qx "plugin marketplace add obra/superpowers-marketplace" "$STATE_FRESH/calls.log" \
+    && grep -qx "plugin install superpowers@superpowers-marketplace" "$STATE_FRESH/calls.log"; then
+    pass "install.sh fresh install calls marketplace add and plugin install"
+  else
+    fail "install.sh fresh install (rc=$rc, calls=$(cat "$STATE_FRESH/calls.log" 2>/dev/null), out=$out)"
+  fi
+
+  : > "$STATE_FRESH/calls.log"
+  out="$(HOME="$HOME_FRESH" PATH="$STUB_FRESH:/usr/bin:/bin" "$INSTALL_SH" 2>&1)"
+  rc=$?
+  if [ "$rc" -eq 0 ] \
+    && grep -qx "plugin marketplace update agy-cowork" "$STATE_FRESH/calls.log" \
+    && grep -qx "plugin update agy-workflow@agy-cowork" "$STATE_FRESH/calls.log" \
+    && ! grep -qx "plugin install agy-workflow@agy-cowork" "$STATE_FRESH/calls.log" \
+    && grep -qx "plugin update superpowers@superpowers-marketplace" "$STATE_FRESH/calls.log" \
+    && ! grep -qx "plugin install superpowers@superpowers-marketplace" "$STATE_FRESH/calls.log"; then
+    pass "install.sh re-run updates marketplace and plugins instead of installing"
+  else
+    fail "install.sh re-run (rc=$rc, calls=$(cat "$STATE_FRESH/calls.log" 2>/dev/null), out=$out)"
+  fi
+
+  STUB_NOSP="$(new_tmp)"
+  STATE_NOSP="$(new_tmp)"
+  HOME_NOSP="$(new_tmp)"
+  make_claude_stub "$STUB_NOSP" "$STATE_NOSP"
+  out="$(HOME="$HOME_NOSP" PATH="$STUB_NOSP:/usr/bin:/bin" "$INSTALL_SH" --no-superpowers 2>&1)"
+  rc=$?
+  if [ "$rc" -eq 0 ] \
+    && grep -qx "plugin install agy-workflow@agy-cowork" "$STATE_NOSP/calls.log" \
+    && ! grep -q "superpowers" "$STATE_NOSP/calls.log"; then
+    pass "install.sh --no-superpowers skips superpowers calls"
+  else
+    fail "install.sh --no-superpowers (rc=$rc, calls=$(cat "$STATE_NOSP/calls.log" 2>/dev/null), out=$out)"
+  fi
+
+  STUB_ON="$(new_tmp)"
+  STATE_ON="$(new_tmp)"
+  HOME_ON="$(new_tmp)"
+  make_claude_stub "$STUB_ON" "$STATE_ON"
+  out="$(HOME="$HOME_ON" PATH="$STUB_ON:/usr/bin:/bin" "$INSTALL_SH" --on 2>&1)"
+  rc=$?
+  if [ "$rc" -eq 0 ] \
+    && [ -f "$HOME_ON/.claude/agy-workflow.on" ] \
+    && grep -q "agy-workflow: ON" <<< "$out" \
+    && ! grep -q "/agy-workflow on" <<< "$out"; then
+    pass "install.sh --on creates flag file and prints ON"
+  else
+    fail "install.sh --on (rc=$rc, out=$out)"
+  fi
+
+  STUB_FAIL="$(new_tmp)"
+  STATE_FAIL="$(new_tmp)"
+  HOME_FAIL="$(new_tmp)"
+  make_claude_stub "$STUB_FAIL" "$STATE_FAIL"
+  out="$(HOME="$HOME_FAIL" PATH="$STUB_FAIL:/usr/bin:/bin" STUB_FAIL_CMD="plugin install agy-workflow@agy-cowork" "$INSTALL_SH" 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    pass "install.sh exits non-zero when agy-workflow install fails"
+  else
+    fail "install.sh agy-workflow failure should exit non-zero (rc=$rc, out=$out)"
+  fi
+
+  STUB_SPFAIL="$(new_tmp)"
+  STATE_SPFAIL="$(new_tmp)"
+  HOME_SPFAIL="$(new_tmp)"
+  make_claude_stub "$STUB_SPFAIL" "$STATE_SPFAIL"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB_SPFAIL/agy"
+  chmod +x "$STUB_SPFAIL/agy"
+  out="$(HOME="$HOME_SPFAIL" PATH="$STUB_SPFAIL:/usr/bin:/bin" STUB_FAIL_CMD="plugin install superpowers@superpowers-marketplace" "$INSTALL_SH" 2>&1)"
+  rc=$?
+  if [ "$rc" -eq 0 ] && grep -qi "warning" <<< "$out" && grep -q "superpowers" <<< "$out"; then
+    pass "install.sh warns and exits 0 when superpowers install fails"
+  else
+    fail "install.sh superpowers failure (rc=$rc, out=$out)"
+  fi
+
+  STUB_UPD_FAIL="$(new_tmp)"
+  STATE_UPD_FAIL="$(new_tmp)"
+  HOME_UPD_FAIL="$(new_tmp)"
+  make_claude_stub "$STUB_UPD_FAIL" "$STATE_UPD_FAIL"
+  printf 'agy-cowork\n' > "$STATE_UPD_FAIL/marketplaces.txt"
+  printf 'agy-workflow@agy-cowork\n' > "$STATE_UPD_FAIL/plugins.txt"
+  out="$(HOME="$HOME_UPD_FAIL" PATH="$STUB_UPD_FAIL:/usr/bin:/bin" STUB_FAIL_CMD="plugin update agy-workflow@agy-cowork" "$INSTALL_SH" 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    pass "install.sh exits non-zero when agy-workflow update fails"
+  else
+    fail "install.sh agy-workflow update failure should exit non-zero (rc=$rc, out=$out)"
+  fi
+
+  STUB_SP_UPD_FAIL="$(new_tmp)"
+  STATE_SP_UPD_FAIL="$(new_tmp)"
+  HOME_SP_UPD_FAIL="$(new_tmp)"
+  make_claude_stub "$STUB_SP_UPD_FAIL" "$STATE_SP_UPD_FAIL"
+  printf 'agy-cowork\nsuperpowers-marketplace\n' > "$STATE_SP_UPD_FAIL/marketplaces.txt"
+  printf 'agy-workflow@agy-cowork\nsuperpowers@superpowers-marketplace\n' > "$STATE_SP_UPD_FAIL/plugins.txt"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB_SP_UPD_FAIL/agy"
+  chmod +x "$STUB_SP_UPD_FAIL/agy"
+  out="$(HOME="$HOME_SP_UPD_FAIL" PATH="$STUB_SP_UPD_FAIL:/usr/bin:/bin" STUB_FAIL_CMD="plugin update superpowers@superpowers-marketplace" "$INSTALL_SH" 2>&1)"
+  rc=$?
+  if [ "$rc" -eq 0 ] && grep -qi "warning" <<< "$out" && grep -q "superpowers" <<< "$out"; then
+    pass "install.sh warns and exits 0 when superpowers update fails"
+  else
+    fail "install.sh superpowers update failure (rc=$rc, out=$out)"
+  fi
+
+  STUB_PIPE="$(new_tmp)"
+  STATE_PIPE="$(new_tmp)"
+  HOME_PIPE="$(new_tmp)"
+  make_claude_stub "$STUB_PIPE" "$STATE_PIPE"
+  out="$(HOME="$HOME_PIPE" PATH="$STUB_PIPE:/usr/bin:/bin" bash < "$INSTALL_SH" 2>&1)"
+  rc=$?
+  if [ "$rc" -eq 0 ] && grep -qx "plugin install agy-workflow@agy-cowork" "$STATE_PIPE/calls.log"; then
+    pass "install.sh works in piped mode (bash < install.sh)"
+  else
+    fail "install.sh piped mode (rc=$rc, out=$out)"
+  fi
+
+  STUB_DRAIN="$(new_tmp)"
+  STATE_DRAIN="$(new_tmp)"
+  HOME_DRAIN="$(new_tmp)"
+  make_claude_stub "$STUB_DRAIN" "$STATE_DRAIN"
+  out="$( { cat "$INSTALL_SH"; printf '\necho POST_SCRIPT_OK\n'; } | HOME="$HOME_DRAIN" PATH="$STUB_DRAIN:/usr/bin:/bin" STUB_DRAIN_CMD="plugin install agy-workflow@agy-cowork" bash 2>&1)"
+  rc=$?
+  if [ "$rc" -eq 0 ] \
+    && grep -qx "plugin install superpowers@superpowers-marketplace" "$STATE_DRAIN/calls.log" \
+    && grep -q "Next steps" <<< "$out" \
+    && grep -qx "POST_SCRIPT_OK" <<< "$out"; then
+    pass "install.sh piped mode survives stdin-draining claude stub"
+  else
+    fail "install.sh piped mode stdin drain (rc=$rc, calls=$(cat "$STATE_DRAIN/calls.log" 2>/dev/null), out=$out)"
+  fi
+
+  STUB_DRAIN_ALL="$(new_tmp)"
+  STATE_DRAIN_ALL="$(new_tmp)"
+  HOME_DRAIN_ALL="$(new_tmp)"
+  make_claude_stub "$STUB_DRAIN_ALL" "$STATE_DRAIN_ALL"
+  out="$( { cat "$INSTALL_SH"; printf '\necho POST_SCRIPT_ALL_OK\n'; } | HOME="$HOME_DRAIN_ALL" PATH="$STUB_DRAIN_ALL:/usr/bin:/bin" STUB_DRAIN_CMD="*" bash 2>&1)"
+  rc=$?
+  if [ "$rc" -eq 0 ] \
+    && grep -qx "plugin install superpowers@superpowers-marketplace" "$STATE_DRAIN_ALL/calls.log" \
+    && grep -q "Next steps" <<< "$out" \
+    && grep -qx "POST_SCRIPT_ALL_OK" <<< "$out"; then
+    pass "install.sh piped mode redirects stdin for all claude calls"
+  else
+    fail "install.sh piped mode stdin drain all (rc=$rc, calls=$(cat "$STATE_DRAIN_ALL/calls.log" 2>/dev/null), out=$out)"
+  fi
 fi
 
 echo ""
