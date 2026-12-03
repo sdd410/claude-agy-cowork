@@ -398,6 +398,47 @@ STUB
       fail "agy-delegate auto-kill descendants (rc=$rc, elapsed=${elapsed}s, sleep_alive=$sleep_alive, out=$out_killchild)"
     fi
   fi
+
+  # 4g. Symlinked workdir resolves to physical path for both AGY_WATCH_INTERVAL=0 and watchdog path
+  HOME_SYM="$(new_tmp)"
+  REAL_RAW="$(new_tmp)"
+  REAL_PHYS="$(cd -P "$REAL_RAW" && pwd -P)"
+  LINKBASE="$(new_tmp)"
+  ln -s "$REAL_PHYS" "$LINKBASE/link"
+  STUB_SYM="$(new_tmp)"
+  CAPTURE_SYM="$(new_tmp)"
+  BRIEF_SYM="$REAL_PHYS/task-sym.md"
+  printf 'Symlink workdir task.\n' > "$BRIEF_SYM"
+  cat > "$STUB_SYM/agy" <<STUB
+#!/usr/bin/env bash
+printf '%s\n' "\$PWD" > "$CAPTURE_SYM/pwd.txt"
+exit 0
+STUB
+  chmod +x "$STUB_SYM/agy"
+
+  rm -f "$CAPTURE_SYM/pwd.txt"
+  HOME="$HOME_SYM" PATH="$STUB_SYM:/usr/bin:/bin" AGY_WATCH_INTERVAL=0 \
+    "$AGY_DELEGATE" "$LINKBASE/link" "$BRIEF_SYM" >/dev/null 2>&1
+  rc_0=$?
+  got_0=""
+  [ -f "$CAPTURE_SYM/pwd.txt" ] && got_0="$(cat "$CAPTURE_SYM/pwd.txt")"
+  if [ "$rc_0" -eq 0 ] && [ "$got_0" = "$REAL_PHYS" ]; then
+    pass "agy-delegate resolves symlinked workdir to physical path (AGY_WATCH_INTERVAL=0)"
+  else
+    fail "agy-delegate symlinked workdir AGY_WATCH_INTERVAL=0 (rc=$rc_0, expected=$REAL_PHYS, got=$got_0)"
+  fi
+
+  rm -f "$CAPTURE_SYM/pwd.txt"
+  HOME="$HOME_SYM" PATH="$STUB_SYM:/usr/bin:/bin" AGY_WATCH_INTERVAL=1 \
+    "$AGY_DELEGATE" "$LINKBASE/link" "$BRIEF_SYM" >/dev/null 2>&1
+  rc_1=$?
+  got_1=""
+  [ -f "$CAPTURE_SYM/pwd.txt" ] && got_1="$(cat "$CAPTURE_SYM/pwd.txt")"
+  if [ "$rc_1" -eq 0 ] && [ "$got_1" = "$REAL_PHYS" ]; then
+    pass "agy-delegate resolves symlinked workdir to physical path (AGY_WATCH_INTERVAL=1)"
+  else
+    fail "agy-delegate symlinked workdir AGY_WATCH_INTERVAL=1 (rc=$rc_1, expected=$REAL_PHYS, got=$got_1)"
+  fi
 fi
 
 echo "=== 5. SKILL.md checks ==="

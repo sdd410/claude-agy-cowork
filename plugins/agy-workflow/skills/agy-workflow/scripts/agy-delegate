@@ -25,8 +25,8 @@ PROMPT="$(cat "$BRIEF")
 ---
 When finished, end your reply with a section 'REPORT:' listing files changed, commands run to verify (with pass/fail), and anything left undone or uncertain. Do NOT commit unless the brief says to."
 echo "agy log: $LOG" >&2
-cd "$DIR"
-DIR="$(pwd)"
+cd -P "$DIR"
+DIR="$(pwd -P)"
 
 if [ "$WATCH_INTERVAL" -eq 0 ]; then
   agy -p "$PROMPT" --effort "$EFFORT" --print-timeout 0 2>&1 | tee "$LOG"

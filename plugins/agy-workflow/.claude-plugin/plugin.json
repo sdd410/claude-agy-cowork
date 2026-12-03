@@ -1,6 +1,6 @@
 {
   "name": "agy-workflow",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Switchable workflow: Claude Code thinks, plans and reviews; Antigravity (agy) writes the code.",
   "author": {
     "name": "Sidharth Sreekumar"
