@@ -1,5 +1,7 @@
 # claude-agy-cowork (`agy-workflow`)
 
+[![CI](https://github.com/sdd410/claude-agy-cowork/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/sdd410/claude-agy-cowork/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/sdd410/claude-agy-cowork)](https://github.com/sdd410/claude-agy-cowork/releases/latest) [![License](https://img.shields.io/github/license/sdd410/claude-agy-cowork)](LICENSE)
+
 **Let Claude Code think, plan, and review — and let Antigravity (`agy`) write the code.** `agy-workflow` is a switchable Claude Code plugin that pairs Claude's planning and code-review skills with the `agy` CLI so you get structured design upfront, automated implementation per task, and strict verification before anything is marked done. Turn it ON when you want that split workflow, and turn it OFF anytime to use Claude Code normally.
 
 | Phase | Who | How |
@@ -10,6 +12,14 @@
 | Review each task | **Claude** | Reads `git diff`, runs tests, checks against the plan (`superpowers:requesting-code-review`) |
 | Fixes (if needed) | **Antigravity (`agy`)** | New brief with exact review findings (up to 3 rounds) |
 | Final verification | **Claude** | `superpowers:verification-before-completion` and `superpowers:finishing-a-development-branch` |
+
+---
+
+## Demo
+
+![agy-workflow demo: turning the workflow on, the SessionStart reminder, and agy building a task from a brief](assets/demo.gif)
+
+A real run, recorded with [vhs](https://github.com/charmbracelet/vhs) from [`demo/demo.tape`](demo/demo.tape).
 
 ---
 
@@ -30,14 +40,36 @@
 
 ## Install
 
-### Option A: Inside Claude Code
+### One command
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/sdd410/claude-agy-cowork/develop/install.sh | bash
+```
+
+This adds the `agy-cowork` marketplace, installs `agy-workflow` and its `superpowers` dependency, and warns if the `agy` CLI is missing.
+
+Optional flags (pass after `bash -s --`):
+- **Install and turn ON immediately:**
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/sdd410/claude-agy-cowork/develop/install.sh | bash -s -- --on
+  ```
+- **Skip `superpowers` installation:**
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/sdd410/claude-agy-cowork/develop/install.sh | bash -s -- --no-superpowers
+  ```
+
+Prefer to read it first? Inspect [install.sh](install.sh) or download and run it locally (`bash install.sh --help`).
+
+### Manual install
+
+#### Option A: Inside Claude Code
 Run these two commands in a Claude Code session:
 ```text
 /plugin marketplace add sdd410/claude-agy-cowork
 /plugin install agy-workflow@agy-cowork
 ```
 
-### Option B: From your terminal
+#### Option B: From your terminal
 ```bash
 claude plugin marketplace add sdd410/claude-agy-cowork
 claude plugin install agy-workflow@agy-cowork
@@ -95,3 +127,13 @@ rm -f ~/.claude/agy-workflow.on
 - **Skill-relative script paths (`${CLAUDE_SKILL_DIR}` and `${CLAUDE_PLUGIN_ROOT}`):** Replaced personal `~/.claude/bin/` and `~/.claude/hooks/` paths so the plugin works out-of-the-box from Claude Code's plugin cache.
 - **Explicit argument validation in `agy-delegate`:** Checks argument count before directory/file checks so missing arguments consistently exit with code `2` instead of bash's parameter-expansion exit code `1`.
 - **Clean `SessionStart` context injection:** When OFF, `session-start.sh` exits `0` with empty stdout so it adds zero context overhead to normal Claude Code sessions.
+
+---
+
+## Contributing
+
+Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) for setup, checks, and PR guidelines, and [CHANGELOG.md](CHANGELOG.md) for release history. For questions and ideas, use [GitHub Discussions](https://github.com/sdd410/claude-agy-cowork/discussions).
+
+## License
+
+Licensed under the [MIT License](LICENSE).
