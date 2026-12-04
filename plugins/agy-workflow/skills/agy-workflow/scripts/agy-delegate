@@ -18,19 +18,132 @@ STALL_KILL="${AGY_STALL_KILL:-0}"
 case "$WATCH_INTERVAL" in ''|*[!0-9]*) WATCH_INTERVAL=300 ;; esac
 case "$STALL_KILL" in ''|*[!0-9]*) STALL_KILL=0 ;; esac
 
+resolve_script_dir() {
+  local src="$1" dir="" target=""
+  while [ -L "$src" ]; do
+    dir="$(cd -P "$(dirname "$src")" && pwd -P)"
+    target="$(readlink "$src")"
+    case "$target" in
+      /*) src="$target" ;;
+      *) src="$dir/$target" ;;
+    esac
+  done
+  cd -P "$(dirname "$src")" && pwd -P
+}
+
+SCRIPT_DIR="$(resolve_script_dir "${BASH_SOURCE[0]}")"
+RENDER_JQ="$SCRIPT_DIR/agy-render.jq"
+WATCH_SCRIPT="$SCRIPT_DIR/agy-watch"
+
+USE_STREAM_JSON=0
+JQ_NOTE=""
+if ! command -v jq >/dev/null 2>&1; then
+  JQ_NOTE="agy-delegate: jq not found, live step view off"
+elif [ ! -f "$RENDER_JQ" ]; then
+  JQ_NOTE="agy-delegate: agy-render.jq not found, live step view off"
+else
+  USE_STREAM_JSON=1
+fi
+
 LOGDIR="$HOME/.claude/agy-logs"; mkdir -p "$LOGDIR"
-LOG="$LOGDIR/$(date +%Y%m%d-%H%M%S)-$(basename "$BRIEF" .md).log"
+STAMP_NAME="$(date +%Y%m%d-%H%M%S)-$(basename "$BRIEF" .md)"
+LOG="$LOGDIR/${STAMP_NAME}.log"
+NDJSON="$LOGDIR/${STAMP_NAME}.ndjson"
 PROMPT="$(cat "$BRIEF")
 
 ---
 When finished, end your reply with a section 'REPORT:' listing files changed, commands run to verify (with pass/fail), and anything left undone or uncertain. Do NOT commit unless the brief says to."
-echo "agy log: $LOG" >&2
 cd -P "$DIR"
 DIR="$(pwd -P)"
 
+TMPDIR_WATCH=""
+WATCH_PID=""
+AGY_PID=""
+AGY_PGID=""
+TEE_PID=""
+LOG_STARTED=0
+FINISHED_WRITTEN=0
+START_TS="$(date +%s)"
+
+cleanup_early() {
+  local rc=$?
+  if [ "$LOG_STARTED" -eq 1 ] && [ "$FINISHED_WRITTEN" -eq 0 ] && [ -n "${LOG:-}" ]; then
+    local end_ts elapsed
+    end_ts="$(date +%s)"
+    elapsed=$((end_ts - START_TS))
+    printf '=== agy finished · exit %s · %ss ===\n' "$rc" "$elapsed" >> "$LOG" 2>/dev/null || true
+    FINISHED_WRITTEN=1
+  fi
+  return "$rc"
+}
+trap cleanup_early EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+BRIEF_BASE="$(basename "$BRIEF")"
+RUN_DATE="$(date)"
+{
+  printf '=== agy-delegate · %s · effort %s · %s · pid %s ===\n' "$BRIEF_BASE" "$EFFORT" "$RUN_DATE" "$$"
+  printf 'workdir: %s\n' "$DIR"
+  printf '=== PROMPT SENT TO AGY ===\n'
+  printf '%s\n' "$PROMPT"
+  printf '=== agy working ===\n'
+} > "$LOG"
+ln -sfn "$LOG" "$LOGDIR/latest.log"
+LOG_STARTED=1
+
+if [ -n "$JQ_NOTE" ]; then
+  printf '%s\n' "$JQ_NOTE" >&2
+  printf '%s\n' "$JQ_NOTE" >> "$LOG"
+fi
+
+echo "agy log: $LOG"
+
+if [ -n "${CI:-}" ]; then
+  WATCH_WINDOW=0
+elif [ -n "${AGY_WATCH_WINDOW:-}" ]; then
+  WATCH_WINDOW="$AGY_WATCH_WINDOW"
+elif [ "$(uname -s 2>/dev/null || true)" = "Darwin" ]; then
+  WATCH_WINDOW=1
+else
+  WATCH_WINDOW=0
+fi
+
+if [ "$WATCH_WINDOW" = "1" ] && command -v osascript >/dev/null 2>&1 && [ -x "$WATCH_SCRIPT" ]; then
+  watch_running=0
+  watch_pids="$(pgrep -f 'agy-watch' 2>/dev/null || true)"
+  if [ -n "$watch_pids" ]; then
+    for wp in $watch_pids; do
+      [ "$wp" = "$$" ] && continue
+      wcmd="$(ps -o command= -p "$wp" 2>/dev/null || true)"
+      case "$wcmd" in
+        *agy-watch*--once*) ;;
+        *agy-watch*) watch_running=1; break ;;
+      esac
+    done
+  fi
+  if [ "$watch_running" -eq 0 ]; then
+    escaped_shell="$(printf '%s' "$WATCH_SCRIPT" | sed "s/'/'\\\\''/g")"
+    escaped_as="$(printf "'%s'" "$escaped_shell" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+    osascript -e "tell application \"Terminal\" to do script \"$escaped_as\"" >/dev/null 2>&1 || true
+  fi
+fi
+
 if [ "$WATCH_INTERVAL" -eq 0 ]; then
-  agy -p "$PROMPT" --effort "$EFFORT" --print-timeout 0 2>&1 | tee "$LOG"
-  exit "${PIPESTATUS[0]}"
+  rc_0=0
+  set +e
+  if [ "$USE_STREAM_JSON" -eq 1 ]; then
+    agy -p "$PROMPT" --effort "$EFFORT" --print-timeout 0 --output-format stream-json </dev/null 2>&1 \
+      | tee -a "$NDJSON" \
+      | jq -n -R -r --unbuffered -f "$RENDER_JQ" \
+      | tee -a "$LOG"
+    rc_0="${PIPESTATUS[0]}"
+  else
+    agy -p "$PROMPT" --effort "$EFFORT" --print-timeout 0 </dev/null 2>&1 | tee -a "$LOG"
+    rc_0="${PIPESTATUS[0]}"
+  fi
+  set -e
+  exit "$rc_0"
 fi
 
 TMPDIR_WATCH="$(mktemp -d)"
@@ -41,10 +154,6 @@ DESCENDANTS_FILE="$TMPDIR_WATCH/descendants"
 DESCENDANTS_TMP="$TMPDIR_WATCH/descendants.tmp"
 TEE_DONE="$TMPDIR_WATCH/tee.done"
 FIFO="$TMPDIR_WATCH/agy.fifo"
-WATCH_PID=""
-AGY_PID=""
-AGY_PGID=""
-TEE_PID=""
 
 HAS_SUBSEC_SLEEP=0
 if sleep 0.05 2>/dev/null; then
@@ -271,14 +380,22 @@ cleanup() {
     wait "$TEE_PID" 2>/dev/null || true
     TEE_PID=""
   fi
-  rm -rf "$TMPDIR_WATCH"
+  if [ "$LOG_STARTED" -eq 1 ] && [ "$FINISHED_WRITTEN" -eq 0 ] && [ -n "${LOG:-}" ]; then
+    local end_ts elapsed
+    end_ts="$(date +%s)"
+    elapsed=$((end_ts - START_TS))
+    printf '=== agy finished · exit %s · %ss ===\n' "$rc" "$elapsed" >> "$LOG" 2>/dev/null || true
+    FINISHED_WRITTEN=1
+  fi
+  if [ -n "$TMPDIR_WATCH" ]; then
+    rm -rf "$TMPDIR_WATCH"
+  fi
   return "$rc"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-: > "$LOG"
 touch "$STAMP"
 mkfifo "$FIFO"
 
@@ -289,16 +406,36 @@ fi
 
 (
   INNER_TEE=""
-  trap '[ -n "$INNER_TEE" ] && kill -TERM "$INNER_TEE" 2>/dev/null || true; wait "$INNER_TEE" 2>/dev/null || true; exit 0' TERM INT
-  tee -a "$LOG" < "$FIFO" &
-  INNER_TEE=$!
-  wait "$INNER_TEE" 2>/dev/null || true
+  trap 'for p in $INNER_TEE; do kill -TERM "$p" 2>/dev/null || true; done; for p in $INNER_TEE; do wait "$p" 2>/dev/null || true; done; exit 0' TERM INT
+  if [ "$USE_STREAM_JSON" -eq 1 ]; then
+    FIFO_NDJSON="$TMPDIR_WATCH/ndjson.fifo"
+    FIFO_RENDER="$TMPDIR_WATCH/render.fifo"
+    mkfifo "$FIFO_NDJSON" "$FIFO_RENDER"
+    tee -a "$NDJSON" < "$FIFO" > "$FIFO_NDJSON" &
+    p1=$!
+    jq -n -R -r --unbuffered -f "$RENDER_JQ" < "$FIFO_NDJSON" > "$FIFO_RENDER" &
+    p2=$!
+    tee -a "$LOG" < "$FIFO_RENDER" &
+    p3=$!
+    INNER_TEE="$p1 $p2 $p3"
+    wait "$p3" 2>/dev/null || true
+    wait "$p2" 2>/dev/null || true
+    wait "$p1" 2>/dev/null || true
+  else
+    tee -a "$LOG" < "$FIFO" &
+    INNER_TEE=$!
+    wait "$INNER_TEE" 2>/dev/null || true
+  fi
   : > "$TEE_DONE"
 ) &
 TEE_PID=$!
 
 set -m 2>/dev/null || true
-agy -p "$PROMPT" --effort "$EFFORT" --print-timeout 0 </dev/null > "$FIFO" 2>&1 &
+if [ "$USE_STREAM_JSON" -eq 1 ]; then
+  agy -p "$PROMPT" --effort "$EFFORT" --print-timeout 0 --output-format stream-json </dev/null > "$FIFO" 2>&1 &
+else
+  agy -p "$PROMPT" --effort "$EFFORT" --print-timeout 0 </dev/null > "$FIFO" 2>&1 &
+fi
 AGY_PID=$!
 AGY_PGID="$AGY_PID"
 set +m 2>/dev/null || true

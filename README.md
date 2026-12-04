@@ -88,6 +88,15 @@ Toggle the workflow anytime inside Claude Code:
 
 Once it is ON, just ask Claude to build something as usual. Instead of editing your source files directly, Claude writes a self-contained task brief (goal, exact files, tests to write first, out-of-scope rules) and hands it to `agy`, while full run logs are saved in `~/.claude/agy-logs/` so you can inspect every step.
 
+### Watching agy live
+
+When `jq` is installed, `agy-delegate` runs `agy` with `--output-format stream-json` and renders every step live with timestamps — showing the full prompt sent to `agy` at the top of the log, each tool call (`▶` / `✓` / `✗`), command exit codes and output tails, `agy`'s responses, and the final summary (`■`) — while saving the raw events alongside it in `.ndjson`.
+
+- **Watch from any terminal:** Run `agy-watch` (inside the plugin's `scripts/` directory) to follow `~/.claude/agy-logs/latest.log` continuously across runs, or `agy-watch --once <logfile>` for a single run.
+- **Colour-coded output:** `agy-watch` shows Claude's prompt in orange, `agy`'s steps in blue, errors in red, and delegate plumbing in dim grey on a TTY (`AGY_WATCH_COLOR=auto|always|never`, honours `NO_COLOR`).
+- **Auto-opened Terminal window (macOS):** `agy-delegate` automatically opens a Terminal window running `agy-watch` on macOS if one isn't already open. Set `AGY_WATCH_WINDOW=0` to disable this.
+- **No `jq` fallback:** If `jq` is not on your `PATH`, `agy-delegate` automatically falls back to plain text mode and logs a one-line note.
+
 ---
 
 ## How it works

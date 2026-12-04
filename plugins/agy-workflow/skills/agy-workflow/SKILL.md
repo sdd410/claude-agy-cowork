@@ -50,10 +50,14 @@ briefs only. Use `"${CLAUDE_SKILL_DIR}/scripts/agy-delegate"` in place of
    - a `HARD RULES` block in every brief: never run dev/preview servers or watchers, never wait on
      a background command, every command must finish by itself; Claude runs long builds/renders
      itself after review
-2. Run it from the project root:
+2. Run it from the project root with `run_in_background: true`:
    `"${CLAUDE_SKILL_DIR}/scripts/agy-delegate" "$PWD" <brief.md> [effort]` (effort defaults to `high`).
-   For long tasks use `run_in_background: true` and wait for the notification. Do not poll.
-   The full log is saved in `~/.claude/agy-logs/`.
+   Read the `agy log: <path>` line from its output, then start the Monitor tool with command
+   `"${CLAUDE_SKILL_DIR}/scripts/agy-watch" --once <path>`, `timeout_ms` `1800000`, and description
+   `agy: <task name>`. If the Monitor expires while `agy-delegate` is still running, re-arm it on the
+   same log path. Keep relaying progress to the user in one short line per notable step (no need to
+   repeat every line). Still wait for the background completion notification before reviewing.
+   The rendered log and raw `.ndjson` are saved in `~/.claude/agy-logs/`.
 3. Review it. Do not trust `agy`'s `REPORT:` on its own: check `git diff` (or the changed files), run
    the tests and the build yourself, and check the work against the plan and the spec.
 4. If there are problems, write `task-N-fix-M.md` with the specific findings (file:line, expected
@@ -61,6 +65,15 @@ briefs only. Use `"${CLAUDE_SKILL_DIR}/scripts/agy-delegate"` in place of
 5. Mark the task done only after your own verification passes, then move on to the next task.
 
 Independent tasks may run as parallel `agy` delegations only if they touch disjoint files.
+
+## Watching agy live
+
+- **Rendered log & raw events:** Each run writes a human-readable log (`~/.claude/agy-logs/<stamp>-<brief>.log`) showing the full prompt sent to `agy` followed by timestamped steps, plus the raw event stream in `<stamp>-<brief>.ndjson`. `~/.claude/agy-logs/latest.log` is always symlinked to the newest run.
+- **Follow in a terminal:** Run `"${CLAUDE_SKILL_DIR}/scripts/agy-watch"` to tail `latest.log` across runs (or `--once <logfile>` to follow one run and exit when it finishes).
+- **Colour-coded output:** `agy-watch` colours Claude's prompt orange, `agy`'s steps blue, errors red, and delegate plumbing dim grey on a TTY (`AGY_WATCH_COLOR=auto|always|never`, honours `NO_COLOR`).
+- **Auto-opened watch window (macOS):** When `agy-delegate` starts on macOS (`osascript` present and no non-`--once` `agy-watch` already running), it opens a Terminal window running `agy-watch`. Set `AGY_WATCH_WINDOW=0` to turn this off (it is also forced off when `CI` is set).
+- **Requires `jq`:** Live step rendering uses `jq` (`--output-format stream-json` + `agy-render.jq`). If `jq` is missing, `agy-delegate` falls back to plain text mode and notes it in stderr and the log.
+- **Monitoring from Claude:** Always run `agy-delegate` with `run_in_background: true`, read `agy log: <path>` from its output, and attach Monitor with `"${CLAUDE_SKILL_DIR}/scripts/agy-watch" --once <path>` (`timeout_ms: 1800000`, description `agy: <task name>`), re-arming if it expires before `agy-delegate` finishes. Relay one short line per notable step, and still wait for the background completion notification before reviewing.
 
 ## When agy stalls
 

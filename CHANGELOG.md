@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-04
+
+### Added
+- Live step rendering (`scripts/agy-render.jq`) for `agy --output-format stream-json`, printing timestamped tool calls, command exit codes and output tails, agent responses, and final token/duration summaries while saving raw events to `<stamp>-<brief>.ndjson`.
+- `scripts/agy-watch` (`agy-watch [--once] [logfile]`) to follow `~/.claude/agy-logs/latest.log` across runs with optional TTY colours, or follow a single run with `--once` (exiting on `=== agy finished` or if the header PID dies).
+- Colour-coded `agy-watch` output (orange for Claude's prompt, blue for `agy` steps, red for `✗` errors and their output, dim grey for delegate plumbing) controlled by `AGY_WATCH_COLOR=auto|always|never` and `NO_COLOR`.
+- Automatic Terminal watch window launch on macOS when `agy-delegate` starts (controlled by `AGY_WATCH_WINDOW`, forced off when `CI` is set).
+- `latest.log` symlink in `~/.claude/agy-logs/` pointing to the newest run log, full prompt header, and `=== agy finished ===` footer on all exit paths.
+- Live-view documentation in `SKILL.md` (including Claude Monitor tool workflow) and `README.md`, plus tests for stream-json rendering, `jq` fallback, `latest.log`, footers, and `agy-watch`.
+
+### Changed
+- `agy-delegate` prints `agy log: <path>` to stdout as well as stderr, passes `--output-format stream-json` when `jq` and `agy-render.jq` are available, and falls back to plain text mode with a note when `jq` is missing.
+
 ## [1.2.1] - 2026-12-03
 
 ### Fixed
@@ -43,7 +56,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Single-repo marketplace layout (`.claude-plugin/marketplace.json` -> `plugins/agy-workflow/`).
 - Test suite (`tests/run.sh`).
 
-[Unreleased]: https://github.com/sdd410/claude-agy-cowork/compare/v1.2.1...HEAD
+[Unreleased]: https://github.com/sdd410/claude-agy-cowork/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/sdd410/claude-agy-cowork/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/sdd410/claude-agy-cowork/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/sdd410/claude-agy-cowork/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/sdd410/claude-agy-cowork/compare/v1.0.0...v1.1.0

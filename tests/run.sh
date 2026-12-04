@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -uo pipefail
+export AGY_WATCH_WINDOW=0
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PASS_COUNT=0
@@ -186,6 +187,13 @@ STUB
     fail "agy-delegate propagates agy exit code 3 (got: $rc, out=$out)"
   fi
 
+  agy_log_count="$(printf '%s\n' "$out" | grep -c '^agy log: ' || true)"
+  if [ "$agy_log_count" -eq 1 ]; then
+    pass "agy-delegate prints agy log: once in combined 2>&1 output"
+  else
+    fail "agy-delegate prints agy log: once in combined 2>&1 output (got: $agy_log_count, out=$out)"
+  fi
+
   if [ -f "$CAPTURE_DIR/pwd.txt" ] && [ "$(cd "$WORKDIR_2" && pwd -P)" = "$(cd "$(cat "$CAPTURE_DIR/pwd.txt")" && pwd -P)" ]; then
     pass "agy-delegate runs stub agy inside workdir"
   else
@@ -210,6 +218,15 @@ assert "--effort\nhigh\n" in text, text
     pass "agy-delegate creates log file in \$HOME/.claude/agy-logs/"
   else
     fail "agy-delegate creates log file in \$HOME/.claude/agy-logs/ (found: $log_count)"
+  fi
+
+  stub_log="$(find "$HOME_STUB/.claude/agy-logs" -maxdepth 1 -type f -name '*.log' 2>/dev/null | head -n 1 || true)"
+  stub_last_line=""
+  [ -n "$stub_log" ] && stub_last_line="$(tail -n 1 "$stub_log" 2>/dev/null || true)"
+  if [[ "$stub_last_line" =~ ^===\ agy\ finished\ ·\ exit\ 3\ ·\ [0-9]+s\ ===$ ]]; then
+    pass "agy-delegate exit-3 log ends with agy finished footer"
+  else
+    fail "agy-delegate exit-3 log footer (got: $stub_last_line)"
   fi
 
   # 4a. Watchdog: stall warning on silent run, printed once per quiet stretch
@@ -294,6 +311,15 @@ STUB
     fail "agy-delegate watchdog auto-kill (rc=$rc, elapsed=${elapsed}s, stub_pid=$stub_pid, out=$out_kill)"
   fi
 
+  kill_log="$(find "$HOME_KILL/.claude/agy-logs" -maxdepth 1 -type f -name '*.log' 2>/dev/null | head -n 1 || true)"
+  kill_last_line=""
+  [ -n "$kill_log" ] && kill_last_line="$(tail -n 1 "$kill_log" 2>/dev/null || true)"
+  if [[ "$kill_last_line" =~ ^===\ agy\ finished\ ·\ exit\ 124\ ·\ [0-9]+s\ ===$ ]]; then
+    pass "agy-delegate stall-kill log ends with exit 124 agy finished footer"
+  else
+    fail "agy-delegate stall-kill log footer (got: $kill_last_line)"
+  fi
+
   # 4d. Watchdog: disabled when AGY_WATCH_INTERVAL=0
   HOME_DIS="$(new_tmp)"
   WORKDIR_DIS="$(new_tmp)"
@@ -316,6 +342,14 @@ STUB
     pass "agy-delegate watchdog disabled when AGY_WATCH_INTERVAL=0"
   else
     fail "agy-delegate watchdog disabled (rc=$rc, err=$(cat "$ERR_DIS"))"
+  fi
+
+  dis_last_line=""
+  [ -n "$dis_log" ] && dis_last_line="$(tail -n 1 "$dis_log" 2>/dev/null || true)"
+  if [[ "$dis_last_line" =~ ^===\ agy\ finished\ ·\ exit\ 0\ ·\ [0-9]+s\ ===$ ]]; then
+    pass "agy-delegate AGY_WATCH_INTERVAL=0 log ends with agy finished footer"
+  else
+    fail "agy-delegate AGY_WATCH_INTERVAL=0 log footer (got: $dis_last_line)"
   fi
 
   # Check whether pgrep -P $$ is permitted (may be denied inside sandboxes)
@@ -439,6 +473,243 @@ STUB
   else
     fail "agy-delegate symlinked workdir AGY_WATCH_INTERVAL=1 (rc=$rc_1, expected=$REAL_PHYS, got=$got_1)"
   fi
+
+  # 4h. Live NDJSON rendering, log header, latest.log symlink, and .ndjson raw capture
+  if ! command -v jq >/dev/null 2>&1; then
+    skip "agy-delegate stream-json live rendering (jq not installed)"
+    skip "agy-delegate log header and prompt placement (jq not installed)"
+    skip "agy-delegate latest.log symlink (jq not installed)"
+  else
+    HOME_NDJSON="$(new_tmp)"
+    WORKDIR_NDJSON="$(new_tmp)"
+    STUB_NDJSON="$(new_tmp)"
+    CAPTURE_NDJSON="$(new_tmp)"
+    BRIEF_NDJSON="$WORKDIR_NDJSON/task-live.md"
+    printf 'Create hello.txt and print it.\n' > "$BRIEF_NDJSON"
+    cat > "$STUB_NDJSON/agy" <<STUB
+#!/usr/bin/env bash
+printf '%s\n' "\$@" > "$CAPTURE_NDJSON/args.txt"
+cat <<'NDJSON'
+{"event":"init","conversation_id":"2630abcd","init":{"cwd":"/x/sj","tools":["run_command","write_file"]}}
+{"event":"step_update","step_update":{"conversation_id":"2630abcd","step_index":0,"state":"DONE","step_type":"user_input"}}
+{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","duration_seconds":3.69,"usage":{"input_tokens":14251,"output_tokens":166,"total_tokens":14417}}}
+{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"write_file","tool_info":{"name":"write_file","parameters":{"Path":"/x/sj/hello.txt"}}}}
+{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"tool","tool_name":"write_file","duration_seconds":0.45,"tool_info":{"name":"write_file","parameters":{"Path":"/x/sj/hello.txt"}}}}
+{"event":"step_update","step_update":{"step_index":3,"state":"ACTIVE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"cat hello.txt"}}}}
+{"event":"step_update","step_update":{"step_index":3,"state":"DONE","step_type":"tool","tool_name":"run_command","duration_seconds":0.42,"tool_info":{"name":"run_command","parameters":{"CommandLine":"cat hello.txt"},"output":"Command exited with code 0.\n\nCommand output:\nhi"}}}
+{"event":"step_update","step_update":{"step_index":4,"state":"ACTIVE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"cat missing.txt"}}}}
+{"event":"step_update","step_update":{"step_index":4,"state":"DONE","step_type":"tool","tool_name":"run_command","duration_seconds":0.15,"tool_info":{"name":"run_command","parameters":{"CommandLine":"cat missing.txt"},"output":"Command exited with code 2.\n\nCommand output:\ncat: missing.txt: No such file"}}}
+{"event":"step_update","step_update":{"step_index":5,"state":"ACTIVE","step_type":"agent_response","text_delta":"DONE"}}
+{"event":"step_update","step_update":{"step_index":5,"state":"DONE","step_type":"agent_response","text_delta":"\n","duration_seconds":3.04,"usage":{"input_tokens":100,"output_tokens":10,"total_tokens":110}}}
+{"event":"result","result":{"conversation_id":"2630abcd","status":"SUCCESS","response":"DONE\n","duration_seconds":7.27,"num_turns":1,"usage":{"input_tokens":16519,"output_tokens":175,"total_tokens":16694}}}
+NDJSON
+exit 0
+STUB
+    chmod +x "$STUB_NDJSON/agy"
+
+    OUT_NDJSON="$(new_tmp)/stdout.txt"
+    ERR_NDJSON="$(new_tmp)/stderr.txt"
+    HOME="$HOME_NDJSON" PATH="$STUB_NDJSON:/usr/bin:/bin:/opt/homebrew/bin" AGY_WATCH_INTERVAL=5 \
+      "$AGY_DELEGATE" "$WORKDIR_NDJSON" "$BRIEF_NDJSON" >"$OUT_NDJSON" 2>"$ERR_NDJSON"
+    rc=$?
+    live_log="$(find "$HOME_NDJSON/.claude/agy-logs" -maxdepth 1 -type f -name '*.log' 2>/dev/null | head -n 1 || true)"
+    live_ndjson="$(find "$HOME_NDJSON/.claude/agy-logs" -maxdepth 1 -type f -name '*.ndjson' 2>/dev/null | head -n 1 || true)"
+
+    if [ "$rc" -eq 0 ] \
+      && [ -n "$live_log" ] \
+      && [ -n "$live_ndjson" ] \
+      && grep -q '▶ \$ cat hello.txt' "$OUT_NDJSON" \
+      && grep -q '✓ write_file /x/sj/hello.txt (0.5s)' "$OUT_NDJSON" \
+      && grep -q '✓ \$ cat hello.txt → exit 0 (0.4s)' "$OUT_NDJSON" \
+      && grep -q '✗ \$ cat missing.txt → exit 2 (0.2s)' "$OUT_NDJSON" \
+      && grep -q 'agy: DONE' "$OUT_NDJSON" \
+      && grep -q '■ SUCCESS in 7.3s' "$OUT_NDJSON" \
+      && grep -q '^agy log: ' "$OUT_NDJSON" \
+      && ! grep -q '^agy log: ' "$ERR_NDJSON" \
+      && grep -q '▶ \$ cat hello.txt' "$live_log" \
+      && grep -q '✓ write_file /x/sj/hello.txt (0.5s)' "$live_log" \
+      && grep -q '✓ \$ cat hello.txt → exit 0 (0.4s)' "$live_log" \
+      && grep -q '✗ \$ cat missing.txt → exit 2 (0.2s)' "$live_log" \
+      && grep -q 'agy: DONE' "$live_log" \
+      && grep -q '■ SUCCESS in 7.3s' "$live_log" \
+      && grep -q '^            hi$' "$live_log" \
+      && grep -q '"event":"init"' "$live_ndjson" \
+      && grep -q '"event":"result"' "$live_ndjson" \
+      && grep -qx -- '--output-format' "$CAPTURE_NDJSON/args.txt" \
+      && grep -qx 'stream-json' "$CAPTURE_NDJSON/args.txt"; then
+      pass "agy-delegate renders stream-json to stdout/.log, saves .ndjson, passes --output-format stream-json"
+    else
+      fail "agy-delegate stream-json rendering (rc=$rc, out=$(cat "$OUT_NDJSON"), log=$(cat "$live_log" 2>/dev/null))"
+    fi
+
+    first_line=""
+    [ -n "$live_log" ] && first_line="$(head -n 1 "$live_log" 2>/dev/null || true)"
+    if [ -n "$live_log" ] \
+      && [[ "$first_line" =~ ^===\ agy-delegate\ ·\ task-live\.md\ ·\ effort\ high\ ·\ .*\ ·\ pid\ [0-9]+\ ===$ ]] \
+      && grep -qx '=== PROMPT SENT TO AGY ===' "$live_log" \
+      && grep -qx 'Create hello.txt and print it.' "$live_log" \
+      && ! grep -q 'Create hello.txt and print it.' "$OUT_NDJSON" \
+      && ! grep -q '=== PROMPT SENT TO AGY ===' "$OUT_NDJSON"; then
+      pass "agy-delegate writes header and prompt to log, not stdout"
+    else
+      fail "agy-delegate log header/prompt (first_line=$first_line, out=$(cat "$OUT_NDJSON"))"
+    fi
+
+    latest_link="$HOME_NDJSON/.claude/agy-logs/latest.log"
+    if [ -L "$latest_link" ] && [ "$(readlink "$latest_link")" = "$live_log" ]; then
+      pass "agy-delegate updates latest.log symlink to new log"
+    else
+      fail "agy-delegate latest.log symlink (link=$(readlink "$latest_link" 2>/dev/null || echo missing), expected=$live_log)"
+    fi
+  fi
+
+  # 4i. Fallback without jq on PATH
+  HOME_NOJQ="$(new_tmp)"
+  WORKDIR_NOJQ="$(new_tmp)"
+  NOJQ_BIN="$(new_tmp)"
+  CAPTURE_NOJQ="$(new_tmp)"
+  BRIEF_NOJQ="$WORKDIR_NOJQ/task-nojq.md"
+  printf 'Fallback task.\n' > "$BRIEF_NOJQ"
+  for tool in bash env basename cat date dirname find head kill ln mkdir mkfifo mktemp mv ps readlink rm sed sleep tee touch tr uname wc; do
+    tool_path="$(command -v "$tool" 2>/dev/null || true)"
+    if [ -n "$tool_path" ]; then
+      ln -s "$tool_path" "$NOJQ_BIN/$tool"
+    fi
+  done
+  cat > "$NOJQ_BIN/agy" <<STUB
+#!/usr/bin/env bash
+printf '%s\n' "\$@" > "$CAPTURE_NOJQ/args.txt"
+echo "plain text output"
+exit 4
+STUB
+  chmod +x "$NOJQ_BIN/agy"
+
+  OUT_NOJQ="$(new_tmp)/nojq.out"
+  ERR_NOJQ="$(new_tmp)/nojq.err"
+  HOME="$HOME_NOJQ" PATH="$NOJQ_BIN" AGY_WATCH_INTERVAL=5 \
+    "$AGY_DELEGATE" "$WORKDIR_NOJQ" "$BRIEF_NOJQ" >"$OUT_NOJQ" 2>"$ERR_NOJQ"
+  rc=$?
+  nojq_log="$(find "$HOME_NOJQ/.claude/agy-logs" -maxdepth 1 -type f -name '*.log' 2>/dev/null | head -n 1 || true)"
+  if [ "$rc" -eq 4 ] \
+    && ! grep -q -- '--output-format' "$CAPTURE_NOJQ/args.txt" \
+    && grep -q 'agy-delegate: jq not found, live step view off' "$ERR_NOJQ" \
+    && [ -n "$nojq_log" ] \
+    && grep -q 'agy-delegate: jq not found, live step view off' "$nojq_log" \
+    && grep -q 'plain text output' "$OUT_NOJQ" \
+    && grep -q 'plain text output' "$nojq_log"; then
+    pass "agy-delegate falls back to text mode without jq, logs note, preserves exit 4"
+  else
+    fail "agy-delegate without jq fallback (rc=$rc, err=$(cat "$ERR_NOJQ"), out=$(cat "$OUT_NOJQ"))"
+  fi
+fi
+
+echo "=== 4j. agy-watch tests ==="
+AGY_WATCH="$REPO_ROOT/plugins/agy-workflow/skills/agy-workflow/scripts/agy-watch"
+if [ ! -x "$AGY_WATCH" ]; then
+  fail "agy-watch exists and is executable"
+else
+  "$AGY_WATCH" --bogus >/dev/null 2>&1
+  rc=$?
+  if [ "$rc" -eq 2 ]; then
+    pass "agy-watch unknown flag exits 2"
+  else
+    fail "agy-watch unknown flag exits 2 (got: $rc)"
+  fi
+
+  out_help="$("$AGY_WATCH" --help 2>&1)"
+  rc=$?
+  if [ "$rc" -eq 0 ] && grep -qi 'usage' <<< "$out_help"; then
+    pass "agy-watch --help exits 0 and prints usage"
+  else
+    fail "agy-watch --help (rc=$rc, out=$out_help)"
+  fi
+
+  WATCH_TMP="$(new_tmp)"
+  FINISHED_LOG="$WATCH_TMP/finished.log"
+  cat > "$FINISHED_LOG" <<'LOG'
+=== agy-delegate · task.md · effort high · 2026-12-04 · pid 12345 ===
+workdir: /tmp/work
+=== PROMPT SENT TO AGY ===
+Do something.
+=== agy working ===
+12:00:00  agy started · conversation c1
+12:00:01  ■ SUCCESS in 1.0s · 100 tokens
+=== agy finished · exit 0 · 1s ===
+LOG
+  t_start="$(date +%s)"
+  out_watch="$("$AGY_WATCH" --once "$FINISHED_LOG" 2>&1)"
+  rc=$?
+  t_end="$(date +%s)"
+  elapsed=$((t_end - t_start))
+  if [ "$rc" -eq 0 ] && [ "$elapsed" -le 3 ] && grep -q 'agy started' <<< "$out_watch" && grep -q '=== agy finished · exit 0' <<< "$out_watch"; then
+    pass "agy-watch --once on finished log prints it and exits 0 in ${elapsed}s"
+  else
+    fail "agy-watch --once finished log (rc=$rc, elapsed=${elapsed}s, out=$out_watch)"
+  fi
+
+  # Dead pid and no finished line -> exit 1 within ~7s
+  ( exit 0 ) &
+  dead_pid=$!
+  wait "$dead_pid" 2>/dev/null || true
+  DEAD_LOG="$WATCH_TMP/dead.log"
+  cat > "$DEAD_LOG" <<LOG
+=== agy-delegate · task.md · effort high · 2026-12-04 · pid ${dead_pid} ===
+workdir: /tmp/work
+=== PROMPT SENT TO AGY ===
+Hung or killed abruptly.
+=== agy working ===
+12:00:00  agy started · conversation c2
+LOG
+  t_start="$(date +%s)"
+  out_dead="$("$AGY_WATCH" --once "$DEAD_LOG" 2>&1)"
+  rc=$?
+  t_end="$(date +%s)"
+  elapsed=$((t_end - t_start))
+  if [ "$rc" -eq 1 ] && [ "$elapsed" -le 8 ]; then
+    pass "agy-watch --once exits 1 in ${elapsed}s when header pid is dead and no finished line"
+  else
+    fail "agy-watch --once dead pid (rc=$rc, elapsed=${elapsed}s, out=$out_dead)"
+  fi
+
+  COLOR_LOG="$WATCH_TMP/color.log"
+  cat > "$COLOR_LOG" <<'LOG'
+=== agy-delegate · task.md · effort high · 2026-12-04 · pid 12345 ===
+workdir: /tmp/work
+=== PROMPT SENT TO AGY ===
+Do something.
+=== agy working ===
+12:00:00  ✓ $ echo ok → exit 0
+            ok
+12:00:01  ✗ $ false → exit 1
+            err line
+12:00:02  ■ SUCCESS in 1.0s · 100 tokens
+=== agy finished · exit 0 · 1s ===
+LOG
+  out_color="$(AGY_WATCH_COLOR=always "$AGY_WATCH" --once "$COLOR_LOG" 2>&1)"
+  rc=$?
+  prompt_line="$(grep 'Do something\.' <<< "$out_color" || true)"
+  ok_line="$(grep '✓' <<< "$out_color" || true)"
+  err_line="$(grep '✗' <<< "$out_color" || true)"
+  err_out_line="$(grep 'err line' <<< "$out_color" || true)"
+  fin_line="$(grep '=== agy finished' <<< "$out_color" || true)"
+  if [ "$rc" -eq 0 ] \
+    && grep -q '38;5;208' <<< "$prompt_line" \
+    && grep -q '38;5;39' <<< "$ok_line" \
+    && grep -q '91m' <<< "$err_line" \
+    && grep -q '91m' <<< "$err_out_line" \
+    && ! grep -qE '38;5;(208|39)' <<< "$fin_line"; then
+    pass "agy-watch AGY_WATCH_COLOR=always applies orange prompt, blue steps, red errors, dim footer"
+  else
+    fail "agy-watch AGY_WATCH_COLOR=always (rc=$rc, out=$out_color)"
+  fi
+
+  out_nocolor="$(NO_COLOR=1 "$AGY_WATCH" --once "$COLOR_LOG" 2>&1)"
+  out_piped="$("$AGY_WATCH" --once "$COLOR_LOG" 2>&1)"
+  if ! grep -qF $'\033[' <<< "$out_nocolor" && ! grep -qF $'\033[' <<< "$out_piped"; then
+    pass "agy-watch NO_COLOR=1 and piped auto mode emit no ANSI escapes"
+  else
+    fail "agy-watch NO_COLOR=1 / piped auto mode emitted ANSI escapes"
+  fi
 fi
 
 echo "=== 5. SKILL.md checks ==="
@@ -461,6 +732,7 @@ echo "=== 6. Script permissions and bash -n ==="
 for script in \
   "$REPO_ROOT/plugins/agy-workflow/skills/agy-workflow/scripts/agy-mode" \
   "$REPO_ROOT/plugins/agy-workflow/skills/agy-workflow/scripts/agy-delegate" \
+  "$REPO_ROOT/plugins/agy-workflow/skills/agy-workflow/scripts/agy-watch" \
   "$REPO_ROOT/plugins/agy-workflow/hooks/session-start.sh" \
   "$REPO_ROOT/tests/run.sh" \
   "$REPO_ROOT/install.sh"
@@ -492,6 +764,7 @@ else
     cat > "$stub_dir/claude" <<STUB
 #!/usr/bin/env bash
 set -uo pipefail
+export AGY_WATCH_WINDOW=0
 STATE_DIR="$state_dir"
 printf '%s\n' "\$*" >> "\$STATE_DIR/calls.log"
 if [ -n "\${STUB_DRAIN_CMD:-}" ] && { [ "\$STUB_DRAIN_CMD" = "*" ] || [ "\$*" = "\$STUB_DRAIN_CMD" ]; }; then
