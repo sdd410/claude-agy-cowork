@@ -1,0 +1,293 @@
+#!/usr/bin/env bash
+# Follow an agy-delegate log live.
+# usage: agy-watch [--once] [logfile]
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage: agy-watch [--once] [logfile]
+
+Follow an agy-delegate log live.
+
+Options:
+  --once      Follow until "=== agy finished" appears and exit 0 (or exit 1 if pid dies)
+  -h, --help  Show this help message and exit
+
+Colours Claude's prompt in orange, agy's output in blue, errors in red, and
+delegate plumbing in dim grey (AGY_WATCH_COLOR=auto|always|never; honours NO_COLOR).
+
+Without a logfile, follows ~/.claude/agy-logs/latest.log across runs.
+EOF
+}
+
+ONCE=0
+LOGFILE=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --once)
+      ONCE=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    --)
+      shift
+      break
+      ;;
+    -*)
+      echo "Unknown option: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+    *)
+      if [ -n "$LOGFILE" ]; then
+        echo "Unexpected argument: $1" >&2
+        usage >&2
+        exit 2
+      fi
+      LOGFILE="$1"
+      shift
+      ;;
+  esac
+done
+if [ "$#" -gt 0 ]; then
+  if [ -n "$LOGFILE" ]; then
+    echo "Unexpected argument: $1" >&2
+    usage >&2
+    exit 2
+  fi
+  LOGFILE="$1"
+  shift
+  if [ "$#" -gt 0 ]; then
+    echo "Unexpected argument: $1" >&2
+    usage >&2
+    exit 2
+  fi
+fi
+
+LOGDIR="$HOME/.claude/agy-logs"
+if [ -z "$LOGFILE" ]; then
+  LOGFILE="$LOGDIR/latest.log"
+fi
+
+USE_COLOR=0
+case "${AGY_WATCH_COLOR:-auto}" in
+  always)
+    USE_COLOR=1
+    ;;
+  never)
+    USE_COLOR=0
+    ;;
+  *)
+    if [ -z "${NO_COLOR:-}" ] && [ -t 1 ]; then
+      USE_COLOR=1
+    fi
+    ;;
+esac
+
+C_RESET=""
+C_BOLD=""
+C_DIM=""
+C_ORANGE=""
+C_BLUE=""
+C_RED=""
+if [ "$USE_COLOR" -eq 1 ]; then
+  C_RESET=$'\033[0m'
+  C_BOLD=$'\033[1m'
+  C_DIM=$'\033[2m'
+  C_ORANGE=$'\033[38;5;208m'
+  C_BLUE=$'\033[38;5;39m'
+  C_RED=$'\033[91m'
+fi
+
+IN_PROMPT=0
+LAST_STEP_ERR=0
+
+print_line() {
+  local line="$1"
+  if [ "$USE_COLOR" -eq 0 ]; then
+    printf '%s\n' "$line"
+    return
+  fi
+  case "$line" in
+    "=== agy-delegate "*)
+      IN_PROMPT=0
+      LAST_STEP_ERR=0
+      printf '%s%s%s\n' "$C_DIM" "$line" "$C_RESET"
+      return
+      ;;
+    "=== PROMPT SENT TO AGY ===")
+      IN_PROMPT=1
+      LAST_STEP_ERR=0
+      printf '%s%s%s%s\n' "$C_BOLD" "$C_ORANGE" "$line" "$C_RESET"
+      return
+      ;;
+    "=== agy working ===")
+      IN_PROMPT=0
+      LAST_STEP_ERR=0
+      printf '%s%s%s%s\n' "$C_BOLD" "$C_BLUE" "$line" "$C_RESET"
+      return
+      ;;
+    "=== agy finished"*)
+      IN_PROMPT=0
+      LAST_STEP_ERR=0
+      printf '%s%s%s\n' "$C_DIM" "$line" "$C_RESET"
+      return
+      ;;
+  esac
+
+  if [ "$IN_PROMPT" -eq 1 ]; then
+    printf '%s%s%s\n' "$C_ORANGE" "$line" "$C_RESET"
+    return
+  fi
+
+  case "$line" in
+    "workdir:"*)
+      LAST_STEP_ERR=0
+      printf '%s%s%s\n' "$C_DIM" "$line" "$C_RESET"
+      ;;
+    "agy-delegate: STALL?"*)
+      LAST_STEP_ERR=0
+      printf '%s%s%s\n' "$C_BOLD" "$line" "$C_RESET"
+      ;;
+    "agy-delegate:"*)
+      LAST_STEP_ERR=0
+      printf '%s%s%s\n' "$C_DIM" "$line" "$C_RESET"
+      ;;
+    [0-9][0-9]:[0-9][0-9]:[0-9][0-9]"  "*)
+      local ts="${line:0:8}"
+      local rest="${line:10}"
+      case "$rest" in
+        "✗"*)
+          LAST_STEP_ERR=1
+          printf '%s%s%s  %s%s%s\n' "$C_DIM" "$ts" "$C_RESET" "$C_RED" "$rest" "$C_RESET"
+          ;;
+        *)
+          LAST_STEP_ERR=0
+          printf '%s%s%s  %s%s%s\n' "$C_DIM" "$ts" "$C_RESET" "$C_BLUE" "$rest" "$C_RESET"
+          ;;
+      esac
+      ;;
+    "            "*)
+      if [ "$LAST_STEP_ERR" -eq 1 ]; then
+        printf '%s%s%s\n' "$C_RED" "$line" "$C_RESET"
+      else
+        printf '%s%s%s\n' "$C_BLUE" "$line" "$C_RESET"
+      fi
+      ;;
+    *)
+      printf '%s%s%s\n' "$C_BLUE" "$line" "$C_RESET"
+      ;;
+  esac
+}
+
+if [ "$ONCE" -eq 0 ]; then
+  if [ ! -e "$LOGFILE" ]; then
+    if [ "$LOGFILE" = "$LOGDIR/latest.log" ]; then
+      mkdir -p "$LOGDIR"
+    fi
+    printf 'Waiting for %s ...\n' "$LOGFILE"
+  fi
+  if [ "$USE_COLOR" -eq 0 ]; then
+    exec tail -n +1 -F "$LOGFILE"
+  fi
+  trap 'exit 0' INT TERM
+  tail -n +1 -F "$LOGFILE" | while IFS= read -r line; do
+    print_line "$line"
+  done
+  exit 0
+fi
+
+if [ ! -f "$LOGFILE" ]; then
+  printf 'agy-watch: log file not found: %s\n' "$LOGFILE" >&2
+  exit 1
+fi
+
+TMPDIR_W="$(mktemp -d)"
+FIFO_W="$TMPDIR_W/tail.fifo"
+PID_FILE="$TMPDIR_W/header.pid"
+DEAD_FLAG="$TMPDIR_W/pid.dead"
+TAIL_PID=""
+CHECKER_PID=""
+
+cleanup_once() {
+  if [ -n "$CHECKER_PID" ]; then
+    kill -TERM "$CHECKER_PID" 2>/dev/null || true
+    wait "$CHECKER_PID" 2>/dev/null || true
+    CHECKER_PID=""
+  fi
+  if [ -n "$TAIL_PID" ]; then
+    kill -TERM "$TAIL_PID" 2>/dev/null || true
+    wait "$TAIL_PID" 2>/dev/null || true
+    TAIL_PID=""
+  fi
+  rm -rf "$TMPDIR_W"
+}
+trap cleanup_once EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+mkfifo "$FIFO_W"
+tail -n +1 -f "$LOGFILE" > "$FIFO_W" 2>/dev/null &
+TAIL_PID=$!
+
+(
+  dead_secs=0
+  while kill -0 "$TAIL_PID" 2>/dev/null; do
+    if [ -f "$PID_FILE" ]; then
+      hpid="$(cat "$PID_FILE" 2>/dev/null || true)"
+      if [ -n "$hpid" ]; then
+        if kill -0 "$hpid" 2>/dev/null; then
+          dead_secs=0
+        elif grep -q '^=== agy finished' "$LOGFILE" 2>/dev/null; then
+          dead_secs=0
+        else
+          dead_secs=$((dead_secs + 1))
+          if [ "$dead_secs" -ge 5 ]; then
+            : > "$DEAD_FLAG"
+            kill -TERM "$TAIL_PID" 2>/dev/null || true
+            exit 0
+          fi
+        fi
+      fi
+    fi
+    sleep 1
+  done
+) &
+CHECKER_PID=$!
+
+FINISHED=0
+HEADER_PID=""
+while IFS= read -r line; do
+  print_line "$line"
+  case "$line" in
+    "=== agy-delegate "*" pid "[0-9]*" ===")
+      hp="${line##* pid }"
+      hp="${hp%% *}"
+      case "$hp" in
+        ''|*[!0-9]*) ;;
+        *)
+          HEADER_PID="$hp"
+          printf '%s\n' "$HEADER_PID" > "$PID_FILE"
+          ;;
+      esac
+      ;;
+    "=== agy finished"*)
+      FINISHED=1
+      break
+      ;;
+  esac
+done < "$FIFO_W"
+
+if [ "$FINISHED" -eq 1 ]; then
+  exit 0
+fi
+
+if [ -f "$DEAD_FLAG" ]; then
+  printf 'agy-watch: pid %s exited without writing finished line\n' "${HEADER_PID:-unknown}" >&2
+  exit 1
+fi
+
+exit 1

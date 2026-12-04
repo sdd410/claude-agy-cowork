@@ -28,6 +28,7 @@ jobs:
             install.sh
             plugins/agy-workflow/skills/agy-workflow/scripts/agy-mode
             plugins/agy-workflow/skills/agy-workflow/scripts/agy-delegate
+            plugins/agy-workflow/skills/agy-workflow/scripts/agy-watch
           )
           shellcheck -S warning "${scripts[@]}"
 
